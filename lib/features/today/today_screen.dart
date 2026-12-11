@@ -33,6 +33,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   Set<String> _outboundSelectedIds = <String>{};
   Set<String> _returnSelectedIds = <String>{};
   double? _quickFuelPriceOverride;
+  bool _useLivePriceOverride = false;
   bool _isSaving = false;
 
   void _syncDraftIfNeeded({
@@ -60,6 +61,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
     if (dateChanged || remoteTripChanged) {
       _quickFuelPriceOverride = null;
+      _useLivePriceOverride = false;
     }
 
     final activeIds = activeMembers.map((m) => m.id).toSet();
@@ -165,6 +167,33 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     });
   }
 
+  void _onTripModeChanged(TripMode nextMode) {
+    if (nextMode == _mode) return;
+    setState(() {
+      final prevMode = _mode;
+      _mode = nextMode;
+      if (nextMode != TripMode.roundTrip) {
+        final sourceSet = (prevMode == TripMode.returnOnly ||
+                (prevMode == TripMode.roundTrip &&
+                    _splitByLeg &&
+                    nextMode == TripMode.returnOnly))
+            ? _returnSelectedIds
+            : _outboundSelectedIds;
+        final synced = Set<String>.from(sourceSet);
+        _outboundSelectedIds = synced;
+        _returnSelectedIds = Set<String>.from(synced);
+        _splitByLeg = false;
+      } else if (!_splitByLeg) {
+        final activeSingleSet = prevMode == TripMode.returnOnly
+            ? _returnSelectedIds
+            : _outboundSelectedIds;
+        final synced = Set<String>.from(activeSingleSet);
+        _outboundSelectedIds = synced;
+        _returnSelectedIds = Set<String>.from(synced);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final groupAsync = ref.watch(currentGroupProvider);
@@ -242,6 +271,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
     final useFrozenTripPrice = existingStandardTrip != null &&
         _quickFuelPriceOverride == null &&
+        !_useLivePriceOverride &&
         existingStandardTrip.fuelPricePerL > 0;
     final effectiveFuelPrice = useFrozenTripPrice
         ? existingStandardTrip.fuelPricePerL
@@ -270,6 +300,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         )
         .map((m) => m.id)
         .toList(growable: false);
+    final effectiveReturnIds = (_mode == TripMode.roundTrip && !_splitByLeg)
+        ? orderedOutboundIds
+        : orderedReturnIds;
 
     final calculation = TripCostCalculator.calculate(
       baseDistanceKm: group.baseDistanceKm,
@@ -277,7 +310,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       fuelPricePerL: effectiveFuelPrice,
       mode: _mode,
       outboundMemberIds: orderedOutboundIds,
-      returnMemberIds: orderedReturnIds,
+      returnMemberIds: effectiveReturnIds,
       driverId: driverId,
     );
 
@@ -318,7 +351,10 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
             FuelBanner(
               quickPriceOverride: _quickFuelPriceOverride,
               onQuickPriceChanged: (price) {
-                setState(() => _quickFuelPriceOverride = price);
+                setState(() {
+                  _quickFuelPriceOverride = price;
+                  _useLivePriceOverride = false;
+                });
               },
             ),
             const SizedBox(height: 12),
@@ -428,14 +464,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                       selected: {_mode},
                       onSelectionChanged: isMonthClosed || _isSaving
                           ? null
-                          : (selection) {
-                              setState(() {
-                                _mode = selection.first;
-                                if (_mode != TripMode.roundTrip) {
-                                  _splitByLeg = false;
-                                }
-                              });
-                            },
+                          : (selection) => _onTripModeChanged(selection.first),
                     ),
                     const SizedBox(height: 14),
                     if (activeMembers.isEmpty)
@@ -551,9 +580,10 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                       Align(
                         alignment: Alignment.centerRight,
                         child: TextButton.icon(
-                          onPressed: () => setState(
-                            () => _quickFuelPriceOverride = liveQuote.pricePerL,
-                          ),
+                          onPressed: () => setState(() {
+                            _quickFuelPriceOverride = null;
+                            _useLivePriceOverride = true;
+                          }),
                           icon: const Icon(Icons.refresh_rounded, size: 16),
                           label: Text(
                             'Usar precio actual (${CurrencyFormat.pricePerLiter(liveQuote.pricePerL)})',
@@ -689,6 +719,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       setState(() {
         _isSaving = false;
         _quickFuelPriceOverride = null;
+        _useLivePriceOverride = false;
       });
       messenger?.showSnackBar(
         SnackBar(

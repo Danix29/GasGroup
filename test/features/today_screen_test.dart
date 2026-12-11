@@ -1155,6 +1155,273 @@ void main() {
         expect(find.text('Tutoría ampliada'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'syncs leg selections across SegmentedButton transitions after asymmetric split with empty Vuelta',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enable asymmetric split and deselect everyone from Vuelta.
+        final splitToggle = find.text('Separar ida y vuelta por persona');
+        await tester.ensureVisible(splitToggle);
+        await tester.tap(splitToggle);
+        await tester.pumpAndSettle();
+
+        for (final name in ['Carlos', 'Ana', 'Hugo', 'Leo']) {
+          final chip = find.text(name).last;
+          await tester.ensureVisible(chip);
+          await tester.tap(chip);
+          await tester.pumpAndSettle();
+        }
+
+        expect(
+          find.text('Selecciona al menos una persona en el trayecto de vuelta.'),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Guardar viaje'),
+              )
+              .onPressed,
+          isNull,
+        );
+
+        // Switch to Solo ida, then back to Ida y vuelta -> symmetric, no stale error.
+        await tester.ensureVisible(find.text('Solo ida'));
+        await tester.tap(find.text('Solo ida'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Selecciona al menos una persona'),
+          findsNothing,
+        );
+        expect(find.text('0,29 € / pers.'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Ida y vuelta'));
+        await tester.tap(find.text('Ida y vuelta'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Vuelta'), findsNothing);
+        expect(
+          find.textContaining('Selecciona al menos una persona'),
+          findsNothing,
+        );
+        expect(find.text('Reparto equitativo (4 personas)'), findsOneWidget);
+        expect(find.text('0,59 € / pers.'), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Guardar viaje'),
+              )
+              .onPressed,
+          isNotNull,
+        );
+
+        // Switch Solo ida -> deselect Leo -> Solo vuelta -> Ida y vuelta -> save.
+        await tester.ensureVisible(find.text('Solo ida'));
+        await tester.tap(find.text('Solo ida'));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('Leo'));
+        await tester.tap(find.text('Leo'));
+        await tester.pumpAndSettle();
+        expect(find.text('0,39 € / pers.'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Solo vuelta'));
+        await tester.tap(find.text('Solo vuelta'));
+        await tester.pumpAndSettle();
+        expect(find.text('0,39 € / pers.'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Ida y vuelta'));
+        await tester.tap(find.text('Ida y vuelta'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Reparto equitativo (3 personas)'), findsOneWidget);
+        expect(find.text('0,78 € / pers.'), findsOneWidget);
+
+        final saveBtn = find.text('Guardar viaje');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final saved = tripRepo.upsertedStandardTrips.single;
+        expect(saved.mode, TripMode.roundTrip);
+        expect(saved.totalCost, 2.34);
+        expect(saved.participants, hasLength(3));
+        expect(
+          saved.participants.every((p) => p.leg == TripLeg.both),
+          isTrue,
+        );
+        expect(
+          saved.participants.every((p) => p.shareAmount == 0.78),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      '"Usar precio actual" switches to live price while preserving live station fuelSourceLabel without relabeling as manual',
+      (tester) async {
+        final existingTrip = Trip(
+          id: 'trip-frozen',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.450,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 2.262,
+          participants: const [
+            TripParticipant(
+              id: 'tp-1',
+              tripId: 'trip-frozen',
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 1.131,
+            ),
+            TripParticipant(
+              id: 'tp-2',
+              tripId: 'trip-frozen',
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 1.131,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingTrip]);
+        final liveFuelService = _FakeFuelPriceService(
+          result: FuelFetchResult(
+            stations: const [
+              FuelStation(
+                stationId: '1001',
+                name: 'Plenoil Torrejón',
+                address: 'Av. Constitución 12',
+                municipality: 'TORREJÓN DE ARDOZ',
+                price: 1.520,
+                schedule: '24H',
+              ),
+            ],
+            municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.520},
+            isFromCache: false,
+            fetchedAt: DateTime.utc(2026, 12, 11, 11, 0),
+          ),
+        );
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: liveFuelService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Precio guardado: 1,450 €/L · Plenoil Torrejón'),
+          findsOneWidget,
+        );
+        final useLiveBtn = find.text('Usar precio actual (1,520 €/L)');
+        expect(useLiveBtn, findsOneWidget);
+
+        await tester.ensureVisible(useLiveBtn);
+        await tester.tap(useLiveBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('1,520 €/L · Plenoil Torrejón'), findsOneWidget);
+        expect(find.textContaining('2,37 €'), findsWidgets);
+        expect(find.textContaining('Manual (este viaje)'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(FuelBanner),
+            matching: find.text('Manual'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(FuelBanner),
+            matching: find.text('Plenoil Torrejón'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Usar precio actual (1,520 €/L)'), findsNothing);
+
+        // Explicit manual quick-price edit resets the live-price flag.
+        await tester.ensureVisible(find.byType(FuelBanner));
+        await tester.tap(find.byType(FuelBanner));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextFormField).first, '1.600');
+        await tester.tap(find.text('Aplicar'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('1,600 €/L · Manual (este viaje)'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byType(FuelBanner));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Usar automático'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Precio guardado: 1,450 €/L · Plenoil Torrejón'),
+          findsOneWidget,
+        );
+
+        // Re-apply live price and persist update.
+        await tester.ensureVisible(useLiveBtn);
+        await tester.tap(useLiveBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('1,520 €/L · Plenoil Torrejón'), findsOneWidget);
+        expect(find.textContaining('Manual (este viaje)'), findsNothing);
+
+        final updateBtn = find.text('Actualizar viaje');
+        await tester.ensureVisible(updateBtn);
+        await tester.tap(updateBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final saved = tripRepo.upsertedStandardTrips.single;
+        expect(saved.fuelPricePerL, 1.520);
+        expect(saved.fuelSourceLabel, 'Plenoil Torrejón');
+        expect(saved.totalCost, 2.3712);
+        expect(
+          find.text('Precio guardado: 1,520 €/L · Plenoil Torrejón'),
+          findsOneWidget,
+        );
+        expect(find.text('Usar precio actual (1,520 €/L)'), findsNothing);
+      },
+    );
   });
 }
 
