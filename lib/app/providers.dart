@@ -72,6 +72,9 @@ class SessionState {
   String toString() => 'SessionState(groupId: $groupId, memberId: $memberId)';
 }
 
+/// Whether GasGroup is running in device-local offline-first mode without Supabase.
+final isLocalModeProvider = Provider<bool>((ref) => false);
+
 /// Build-time Supabase URL injected via `--dart-define=SUPABASE_URL=...`.
 final supabaseUrlProvider = Provider<String>(
   (ref) => const String.fromEnvironment('SUPABASE_URL'),

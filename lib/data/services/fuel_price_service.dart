@@ -100,105 +100,22 @@ abstract class FuelPriceService {
   });
 }
 
-/// Fetches MITECO fuel prices via the Supabase `fuel-prices` Edge Function
-/// with a 10-second timeout and transparent [LocalPrefsStore] offline fallback.
-class EdgeFuelPriceService implements FuelPriceService {
-  EdgeFuelPriceService({
-    required String supabaseUrl,
-    required this._supabaseAnonKey,
-    required this._prefsStore,
-    http.Client? httpClient,
-    this._timeout = const Duration(seconds: 10),
-  })  : _supabaseUrl = supabaseUrl.endsWith('/')
-            ? supabaseUrl.substring(0, supabaseUrl.length - 1)
-            : supabaseUrl,
-        _httpClient = httpClient ?? http.Client();
-
-  final String _supabaseUrl;
-  final String _supabaseAnonKey;
-  final LocalPrefsStore _prefsStore;
-  final http.Client _httpClient;
-  final Duration _timeout;
-
-  static bool _isProvinceWideQuery(List<String> municipalities) {
+/// Shared offline cache fallback and Edge/MITECO DTO JSON codec used by both
+/// [EdgeFuelPriceService] and `DirectMitecoFuelPriceService`.
+abstract final class FuelCacheHelper {
+  /// Returns `true` when [municipalities] requests province-wide (`ALL` / `*`)
+  /// results rather than the corridor offline cache.
+  static bool isProvinceWideQuery(List<String> municipalities) {
     return municipalities.any((m) {
       final normalized = m.trim().toUpperCase();
       return normalized == 'ALL' || normalized == '*';
     });
   }
 
-  @override
-  Future<FuelFetchResult> fetchMadridStations({
-    required FuelType fuelType,
-    List<String> municipalities = const [
-      'TORREJÓN DE ARDOZ',
-      'ALCALÁ DE HENARES',
-    ],
-    String? selectedStationId,
-  }) async {
-    final isProvinceWide = _isProvinceWideQuery(municipalities);
-    if (_supabaseUrl.isEmpty) {
-      return _fallbackOrThrow(
-        fuelType: fuelType,
-        isProvinceWide: isProvinceWide,
-      );
-    }
-
-    final queryParams = <String, String>{
-      'municipalities': municipalities.join(','),
-      'fuelType': fuelType.dbValue,
-      if (selectedStationId != null && selectedStationId.trim().isNotEmpty)
-        'stationId': selectedStationId.trim(),
-    };
-
-    final uri = Uri.parse('$_supabaseUrl/functions/v1/fuel-prices')
-        .replace(queryParameters: queryParams);
-
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      if (_supabaseAnonKey.isNotEmpty) ...{
-        'apikey': _supabaseAnonKey,
-        'Authorization': 'Bearer $_supabaseAnonKey',
-      },
-    };
-
-    try {
-      final response = await _httpClient.get(uri, headers: headers).timeout(
-            _timeout,
-          );
-
-      if (response.statusCode == 200) {
-        final parsed = _parsePayload(response.body, isFromCache: false);
-        if (!isProvinceWide) {
-          await _prefsStore.saveCachedFuelPayload(
-            response.body,
-            parsed.fetchedAt,
-            fuelTypeKey: fuelType.dbValue,
-          );
-        }
-        return parsed;
-      }
-    } on FuelPriceUnavailableException {
-      rethrow;
-    } on Exception {
-      return _fallbackOrThrow(
-        fuelType: fuelType,
-        isProvinceWide: isProvinceWide,
-      );
-    } on TypeError {
-      return _fallbackOrThrow(
-        fuelType: fuelType,
-        isProvinceWide: isProvinceWide,
-      );
-    }
-
-    return _fallbackOrThrow(
-      fuelType: fuelType,
-      isProvinceWide: isProvinceWide,
-    );
-  }
-
-  FuelFetchResult _fallbackOrThrow({
+  /// Resolves the corridor offline fallback from [prefsStore] or throws
+  /// [FuelPriceUnavailableException] for province-wide / missing / mismatched caches.
+  static FuelFetchResult fallbackOrThrow({
+    required LocalPrefsStore prefsStore,
     required FuelType fuelType,
     required bool isProvinceWide,
   }) {
@@ -207,16 +124,20 @@ class EdgeFuelPriceService implements FuelPriceService {
         'No se pudieron obtener las gasolineras de toda la provincia sin conexión.',
       );
     }
-    return _loadFromCacheOrThrow(fuelType);
+    return loadFromCacheOrThrow(prefsStore: prefsStore, fuelType: fuelType);
   }
 
-  FuelFetchResult _loadFromCacheOrThrow(FuelType fuelType) {
-    final cachedJson = _prefsStore.cachedFuelPayloadJson;
+  /// Loads and validates a cached corridor [FuelFetchResult] from [prefsStore].
+  static FuelFetchResult loadFromCacheOrThrow({
+    required LocalPrefsStore prefsStore,
+    required FuelType fuelType,
+  }) {
+    final cachedJson = prefsStore.cachedFuelPayloadJson;
     if (cachedJson == null || cachedJson.isEmpty) {
       throw const FuelPriceUnavailableException();
     }
 
-    final cachedFuelTypeKey = _prefsStore.cachedFuelTypeKey;
+    final cachedFuelTypeKey = prefsStore.cachedFuelTypeKey;
     if (cachedFuelTypeKey != null && cachedFuelTypeKey != fuelType.dbValue) {
       throw const FuelPriceUnavailableException(
         'La caché local corresponde a otro tipo de combustible y no hay conexión.',
@@ -224,10 +145,10 @@ class EdgeFuelPriceService implements FuelPriceService {
     }
 
     try {
-      return _parsePayload(
+      return parseNormalizedPayload(
         cachedJson,
         isFromCache: true,
-        overrideFetchedAt: _prefsStore.cachedFuelFetchedAt,
+        overrideFetchedAt: prefsStore.cachedFuelFetchedAt,
       );
     } on Object {
       throw const FuelPriceUnavailableException(
@@ -236,7 +157,18 @@ class EdgeFuelPriceService implements FuelPriceService {
     }
   }
 
-  FuelFetchResult _parsePayload(
+  /// Serializes [result] into the normalized Edge Function JSON cache shape.
+  static String encodeNormalizedPayload(FuelFetchResult result) {
+    return jsonEncode({
+      'fetchedAt': result.fetchedAt.toUtc().toIso8601String(),
+      'cached': result.isFromCache,
+      'stations': result.stations.map((s) => s.toJson()).toList(growable: false),
+      'municipalityAverages': result.municipalityAverages,
+    });
+  }
+
+  /// Parses normalized fuel station JSON returned by the Edge Function or cache.
+  static FuelFetchResult parseNormalizedPayload(
     String rawJson, {
     required bool isFromCache,
     DateTime? overrideFetchedAt,
@@ -277,6 +209,105 @@ class EdgeFuelPriceService implements FuelPriceService {
       municipalityAverages: Map.unmodifiable(averages),
       isFromCache: isFromCache,
       fetchedAt: fetchedAt,
+    );
+  }
+}
+
+/// Fetches MITECO fuel prices via the Supabase `fuel-prices` Edge Function
+/// with a 10-second timeout and transparent [LocalPrefsStore] offline fallback.
+class EdgeFuelPriceService implements FuelPriceService {
+  EdgeFuelPriceService({
+    required String supabaseUrl,
+    required this._supabaseAnonKey,
+    required this._prefsStore,
+    http.Client? httpClient,
+    this._timeout = const Duration(seconds: 10),
+  })  : _supabaseUrl = supabaseUrl.endsWith('/')
+            ? supabaseUrl.substring(0, supabaseUrl.length - 1)
+            : supabaseUrl,
+        _httpClient = httpClient ?? http.Client();
+
+  final String _supabaseUrl;
+  final String _supabaseAnonKey;
+  final LocalPrefsStore _prefsStore;
+  final http.Client _httpClient;
+  final Duration _timeout;
+
+  @override
+  Future<FuelFetchResult> fetchMadridStations({
+    required FuelType fuelType,
+    List<String> municipalities = const [
+      'TORREJÓN DE ARDOZ',
+      'ALCALÁ DE HENARES',
+    ],
+    String? selectedStationId,
+  }) async {
+    final isProvinceWide = FuelCacheHelper.isProvinceWideQuery(municipalities);
+    if (_supabaseUrl.isEmpty) {
+      return FuelCacheHelper.fallbackOrThrow(
+        prefsStore: _prefsStore,
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
+    }
+
+    final queryParams = <String, String>{
+      'municipalities': municipalities.join(','),
+      'fuelType': fuelType.dbValue,
+      if (selectedStationId != null && selectedStationId.trim().isNotEmpty)
+        'stationId': selectedStationId.trim(),
+    };
+
+    final uri = Uri.parse('$_supabaseUrl/functions/v1/fuel-prices')
+        .replace(queryParameters: queryParams);
+
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (_supabaseAnonKey.isNotEmpty) ...{
+        'apikey': _supabaseAnonKey,
+        'Authorization': 'Bearer $_supabaseAnonKey',
+      },
+    };
+
+    try {
+      final response = await _httpClient.get(uri, headers: headers).timeout(
+            _timeout,
+          );
+
+      if (response.statusCode == 200) {
+        final parsed = FuelCacheHelper.parseNormalizedPayload(
+          response.body,
+          isFromCache: false,
+        );
+        if (!isProvinceWide) {
+          await _prefsStore.saveCachedFuelPayload(
+            response.body,
+            parsed.fetchedAt,
+            fuelTypeKey: fuelType.dbValue,
+          );
+        }
+        return parsed;
+      }
+    } on FuelPriceUnavailableException {
+      rethrow;
+    } on Exception {
+      return FuelCacheHelper.fallbackOrThrow(
+        prefsStore: _prefsStore,
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
+    } on TypeError {
+      return FuelCacheHelper.fallbackOrThrow(
+        prefsStore: _prefsStore,
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
+    }
+
+    return FuelCacheHelper.fallbackOrThrow(
+      prefsStore: _prefsStore,
+      fuelType: fuelType,
+      isProvinceWide: isProvinceWide,
     );
   }
 }

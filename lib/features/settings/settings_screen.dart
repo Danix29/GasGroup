@@ -18,6 +18,7 @@ class SettingsScreen extends ConsumerWidget {
     final group = groupAsync.value;
     final activeMember = ref.watch(activeMemberProvider);
     final viewRole = ref.watch(effectiveViewRoleProvider);
+    final isLocalMode = ref.watch(isLocalModeProvider);
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -90,6 +91,10 @@ class SettingsScreen extends ConsumerWidget {
                   color: colorScheme.onSurfaceVariant,
                 ),
               ),
+              if (isLocalMode) ...[
+                const SizedBox(height: 12),
+                const _LocalModeBanner(),
+              ],
               const SizedBox(height: 14),
               const ThemePickerSection(),
               const SizedBox(height: 14),
@@ -99,6 +104,68 @@ class SettingsScreen extends ConsumerWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LocalModeBanner extends StatelessWidget {
+  const _LocalModeBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Container(
+      key: const ValueKey('local_mode_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer.withValues(alpha: 0.42),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: colorScheme.primary.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              Icons.smartphone_rounded,
+              size: 19,
+              color: colorScheme.primary,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Modo local (este móvil)',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Los viajes y los precios de combustible MITECO en directo funcionan en local ahora mismo. Conecta Supabase más adelante para sincronizar en tiempo real con amigos en Android e iPhone.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

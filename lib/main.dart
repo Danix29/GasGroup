@@ -8,21 +8,43 @@ import 'app/providers.dart';
 import 'core/theme/local_prefs_store.dart';
 import 'core/theme/theme_engine.dart';
 import 'core/theme/theme_models.dart';
+import 'data/local/local_gasgroup_store.dart';
+import 'data/services/direct_miteco_fuel_service.dart';
 
 const String _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const String _supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+
+/// Builds the root [GasGroupApp] configured for device-local persistence and
+/// direct MITECO fuel price lookups when Supabase credentials are omitted.
+Widget buildLocalGasGroupApp(SharedPreferences prefs) {
+  final prefsStore = LocalPrefsStore(prefs);
+  final localStore = LocalGasGroupStore(prefs);
+
+  return ProviderScope(
+    overrides: [
+      isLocalModeProvider.overrideWithValue(true),
+      localPrefsStoreProvider.overrideWithValue(prefsStore),
+      groupRepositoryProvider.overrideWithValue(localStore.groups),
+      tripRepositoryProvider.overrideWithValue(localStore.trips),
+      settlementRepositoryProvider.overrideWithValue(localStore.settlements),
+      fuelPriceServiceProvider.overrideWith(
+        (ref) => DirectMitecoFuelPriceService(
+          prefsStore: prefsStore,
+          httpClient: ref.watch(httpClientProvider),
+          onRecordSnapshot: localStore.recordFuelSnapshot,
+        ),
+      ),
+    ],
+    child: const GasGroupApp(),
+  );
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
 
   if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
-    runApp(
-      MissingSupabaseConfigApp(
-        hasUrl: _supabaseUrl.isNotEmpty,
-        hasAnonKey: _supabaseAnonKey.isNotEmpty,
-      ),
-    );
+    runApp(buildLocalGasGroupApp(prefs));
     return;
   }
 

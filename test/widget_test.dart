@@ -4,6 +4,7 @@ import 'package:gasgroup/app/app.dart';
 import 'package:gasgroup/app/providers.dart';
 import 'package:gasgroup/core/theme/local_prefs_store.dart';
 import 'package:gasgroup/core/theme/theme_models.dart';
+import 'package:gasgroup/data/local/local_gasgroup_store.dart';
 import 'package:gasgroup/data/repositories/group_repository.dart';
 import 'package:gasgroup/data/repositories/settlement_repository.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
@@ -349,6 +350,56 @@ void main() {
         find.textContaining('--dart-define=SUPABASE_ANON_KEY='),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'buildLocalGasGroupApp launches OnboardingScreen without Supabase and restores persisted local session into shell with local banner',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var prefs = await SharedPreferences.getInstance();
+
+      await tester.pumpWidget(buildLocalGasGroupApp(prefs));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OnboardingScreen), findsOneWidget);
+      final onboardingContainer = ProviderScope.containerOf(
+        tester.element(find.byType(OnboardingScreen)),
+      );
+      expect(onboardingContainer.read(isLocalModeProvider), isTrue);
+
+      // Seed local group & session, then reboot buildLocalGasGroupApp.
+      final localStore = LocalGasGroupStore(prefs);
+      addTearDown(localStore.dispose);
+      final group = await localStore.groups.createGroup(
+        groupId: 'local-g1',
+        name: 'GasGroup Local',
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelType: FuelType.gasolina95,
+        driverName: 'Carlos',
+        driverColorHex: '#2563EB',
+        driverAvatarIcon: 'directions_car',
+        initialFriends: const [
+          (name: 'Ana', colorHex: '#10B981', avatarIcon: 'face'),
+        ],
+      );
+      final members = await localStore.groups.watchMembers(group.id).first;
+      final prefsStore = LocalPrefsStore(prefs);
+      await prefsStore.setActiveGroupId(group.id);
+      await prefsStore.setActiveMemberId(members.first.id);
+
+      await tester.pumpWidget(buildLocalGasGroupApp(prefs));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TodayScreen), findsOneWidget);
+      expect(find.text('GasGroup Local'), findsOneWidget);
+
+      await tester.tap(find.text('Ajustes'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.text('Modo local (este móvil)'), findsOneWidget);
     },
   );
 }

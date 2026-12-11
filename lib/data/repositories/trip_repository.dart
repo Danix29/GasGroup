@@ -526,7 +526,7 @@ class SupabaseTripRepository implements TripRepository {
       participants: participants,
     );
 
-    final summary = _formatTripActivitySummary(
+    final summary = formatTripActivitySummary(
       actorName: actorName,
       verb: 'guardó viaje',
       trip: standardTrip,
@@ -586,7 +586,7 @@ class SupabaseTripRepository implements TripRepository {
         tripId: saved.id.isEmpty ? null : saved.id,
         actorMemberId: normalizedActorId,
         action: 'special_trip_created',
-        summary: _formatTripActivitySummary(
+        summary: formatTripActivitySummary(
           actorName: actorName,
           verb: 'añadió viaje especial',
           trip: saved,
@@ -635,7 +635,7 @@ class SupabaseTripRepository implements TripRepository {
         tripId: saved.id.isEmpty ? null : saved.id,
         actorMemberId: normalizedActorId,
         action: 'trip_updated',
-        summary: _formatTripActivitySummary(
+        summary: formatTripActivitySummary(
           actorName: actorName,
           verb: 'actualizó viaje',
           trip: saved,
@@ -667,16 +667,16 @@ class SupabaseTripRepository implements TripRepository {
       rethrow;
     }
 
-    final actor = actorName.trim().isEmpty ? 'Un miembro' : actorName.trim();
-    final detail = tripSummary.trim().isEmpty ? 'un viaje' : tripSummary.trim();
-
     await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: groupId,
         tripId: null,
         actorMemberId: _normalizeUuid(actorMemberId),
         action: 'trip_deleted',
-        summary: '$actor eliminó $detail',
+        summary: formatTripDeleteSummary(
+          actorName: actorName,
+          tripSummary: tripSummary,
+        ),
       ),
     );
   }
@@ -714,7 +714,8 @@ class SupabaseTripRepository implements TripRepository {
     return error.toString().contains('MONTH_CLOSED');
   }
 
-  static String _formatTripActivitySummary({
+  /// Formats a human-readable Spanish trip activity log summary.
+  static String formatTripActivitySummary({
     required String actorName,
     required String verb,
     required Trip trip,
@@ -727,5 +728,15 @@ class SupabaseTripRepository implements TripRepository {
     final count = participants.map((p) => p.memberId).toSet().length;
     final peopleLabel = count == 1 ? '1 persona' : '$count personas';
     return '$actor $verb del $dateLabel (${trip.mode.label} · $peopleLabel)';
+  }
+
+  /// Formats a human-readable Spanish trip deletion log summary.
+  static String formatTripDeleteSummary({
+    required String actorName,
+    required String tripSummary,
+  }) {
+    final actor = actorName.trim().isEmpty ? 'Un miembro' : actorName.trim();
+    final detail = tripSummary.trim().isEmpty ? 'un viaje' : tripSummary.trim();
+    return '$actor eliminó $detail';
   }
 }

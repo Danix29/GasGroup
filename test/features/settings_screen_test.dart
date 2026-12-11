@@ -399,6 +399,7 @@ void main() {
     ActiveViewRole? viewRoleOverride,
     AppDisplayMode initialDisplayMode = AppDisplayMode.light,
     AppColorTheme initialColorTheme = AppColorTheme.minimal,
+    bool isLocalMode = false,
   }) async {
     SharedPreferences.setMockInitialValues({
       'gasgroup.active_group_id': groupRepo.group.id,
@@ -415,6 +416,7 @@ void main() {
       ProviderScope(
         key: UniqueKey(),
         overrides: [
+          isLocalModeProvider.overrideWithValue(isLocalMode),
           localPrefsStoreProvider.overrideWithValue(store),
           groupRepositoryProvider.overrideWithValue(groupRepo),
           tripRepositoryProvider.overrideWithValue(_FakeTripRepository()),
@@ -1191,6 +1193,44 @@ void main() {
           find.byKey(const ValueKey('manual_price_field')),
         );
         expect(manualField.controller?.text, '1.519');
+      },
+    );
+
+    testWidgets(
+      'displays "Modo local (este móvil)" info banner only when isLocalModeProvider is true',
+      (tester) async {
+        final cloudGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final cloudFuelService = _FakeFuelPriceService();
+        addTearDown(cloudGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: cloudGroupRepo,
+          fuelService: cloudFuelService,
+          isLocalMode: false,
+        );
+
+        expect(find.byKey(const ValueKey('local_mode_banner')), findsNothing);
+        expect(find.text('Modo local (este móvil)'), findsNothing);
+
+        final localGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final localFuelService = _FakeFuelPriceService();
+        addTearDown(localGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: localGroupRepo,
+          fuelService: localFuelService,
+          isLocalMode: true,
+        );
+
+        expect(find.byKey(const ValueKey('local_mode_banner')), findsOneWidget);
+        expect(find.text('Modo local (este móvil)'), findsOneWidget);
+        expect(find.textContaining('MITECO'), findsOneWidget);
+        expect(find.textContaining('Supabase'), findsOneWidget);
+        expect(find.textContaining('Android e iPhone'), findsOneWidget);
       },
     );
   });
