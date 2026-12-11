@@ -44,15 +44,22 @@ class _CarFuelSectionState extends ConsumerState<CarFuelSection> {
     super.dispose();
   }
 
+  String _formatCarMetric(double value) {
+    final fixed = CurrencyFormat.round2(value).toStringAsFixed(2);
+    return fixed
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
   void _syncFromGroup(GroupConfig group) {
     if (_syncedDistanceKm != group.baseDistanceKm) {
       _syncedDistanceKm = group.baseDistanceKm;
-      _distanceController.text = group.baseDistanceKm.toStringAsFixed(1);
+      _distanceController.text = _formatCarMetric(group.baseDistanceKm);
     }
     if (_syncedConsumption != group.consumptionLPer100Km) {
       _syncedConsumption = group.consumptionLPer100Km;
       _consumptionController.text =
-          group.consumptionLPer100Km.toStringAsFixed(1);
+          _formatCarMetric(group.consumptionLPer100Km);
     }
     if (identical(_syncedManualPrice, _unsetManualSync) ||
         _syncedManualPrice != group.manualPriceOverride) {
@@ -61,8 +68,8 @@ class _CarFuelSectionState extends ConsumerState<CarFuelSection> {
       if (group.manualPriceOverride != null) {
         _manualPriceController.text =
             group.manualPriceOverride!.toStringAsFixed(3);
-      } else if (_manualPriceController.text.isEmpty) {
-        _manualPriceController.text = '';
+      } else {
+        _manualPriceController.clear();
       }
     }
   }

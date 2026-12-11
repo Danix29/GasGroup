@@ -222,6 +222,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       {
         fetchedAt: entry.fetchedAtIso,
         cached: fromCache,
+        includeStationId: stationId || undefined,
       },
     );
 

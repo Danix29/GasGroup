@@ -138,7 +138,10 @@ class EdgeFuelPriceService implements FuelPriceService {
   }) async {
     final isProvinceWide = _isProvinceWideQuery(municipalities);
     if (_supabaseUrl.isEmpty) {
-      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
+      return _fallbackOrThrow(
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
     }
 
     final queryParams = <String, String>{
@@ -170,6 +173,7 @@ class EdgeFuelPriceService implements FuelPriceService {
           await _prefsStore.saveCachedFuelPayload(
             response.body,
             parsed.fetchedAt,
+            fuelTypeKey: fuelType.dbValue,
           );
         }
         return parsed;
@@ -177,27 +181,46 @@ class EdgeFuelPriceService implements FuelPriceService {
     } on FuelPriceUnavailableException {
       rethrow;
     } on Exception {
-      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
+      return _fallbackOrThrow(
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
     } on TypeError {
-      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
+      return _fallbackOrThrow(
+        fuelType: fuelType,
+        isProvinceWide: isProvinceWide,
+      );
     }
 
-    return _fallbackOrThrow(isProvinceWide: isProvinceWide);
+    return _fallbackOrThrow(
+      fuelType: fuelType,
+      isProvinceWide: isProvinceWide,
+    );
   }
 
-  FuelFetchResult _fallbackOrThrow({required bool isProvinceWide}) {
+  FuelFetchResult _fallbackOrThrow({
+    required FuelType fuelType,
+    required bool isProvinceWide,
+  }) {
     if (isProvinceWide) {
       throw const FuelPriceUnavailableException(
         'No se pudieron obtener las gasolineras de toda la provincia sin conexión.',
       );
     }
-    return _loadFromCacheOrThrow();
+    return _loadFromCacheOrThrow(fuelType);
   }
 
-  FuelFetchResult _loadFromCacheOrThrow() {
+  FuelFetchResult _loadFromCacheOrThrow(FuelType fuelType) {
     final cachedJson = _prefsStore.cachedFuelPayloadJson;
     if (cachedJson == null || cachedJson.isEmpty) {
       throw const FuelPriceUnavailableException();
+    }
+
+    final cachedFuelTypeKey = _prefsStore.cachedFuelTypeKey;
+    if (cachedFuelTypeKey != null && cachedFuelTypeKey != fuelType.dbValue) {
+      throw const FuelPriceUnavailableException(
+        'La caché local corresponde a otro tipo de combustible y no hay conexión.',
+      );
     }
 
     try {

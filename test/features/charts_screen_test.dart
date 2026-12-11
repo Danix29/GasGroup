@@ -35,10 +35,12 @@ class _FakeGroupRepository implements GroupRepository {
 
   final GroupConfig group;
   final List<Member> members;
+  bool failWatchGroup = false;
 
   @override
-  Stream<GroupConfig?> watchGroup(String groupId) =>
-      Stream.value(group.id == groupId ? group : null);
+  Stream<GroupConfig?> watchGroup(String groupId) => failWatchGroup
+      ? Stream<GroupConfig?>.error(Exception('offline'))
+      : Stream.value(group.id == groupId ? group : null);
 
   @override
   Stream<List<Member>> watchMembers(String groupId) => Stream.value(
@@ -64,6 +66,7 @@ class _FakeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) =>
       throw UnimplementedError();
 
@@ -91,24 +94,32 @@ class _FakeGroupRepository implements GroupRepository {
 class _FakeTripRepository implements TripRepository {
   _FakeTripRepository({
     List<Trip> initialTrips = const [],
+    this.failWatchAllTrips = false,
+    this.failWatchMonthTrips = false,
   }) : _trips = List<Trip>.from(initialTrips);
 
   final List<Trip> _trips;
+  bool failWatchAllTrips;
+  bool failWatchMonthTrips;
 
   @override
   Stream<List<Trip>> watchMonthTrips(String groupId, String yearMonth) =>
-      Stream.value(
-        _trips
-            .where((t) => t.groupId == groupId && t.yearMonth == yearMonth)
-            .toList(growable: false),
-      );
+      failWatchMonthTrips
+          ? Stream<List<Trip>>.error(Exception('month trips error'))
+          : Stream.value(
+              _trips
+                  .where((t) => t.groupId == groupId && t.yearMonth == yearMonth)
+                  .toList(growable: false),
+            );
 
   @override
-  Stream<List<Trip>> watchAllTrips(String groupId) => Stream.value(
-        _trips
-            .where((t) => t.groupId == groupId)
-            .toList(growable: false),
-      );
+  Stream<List<Trip>> watchAllTrips(String groupId) => failWatchAllTrips
+      ? Stream<List<Trip>>.error(Exception('all trips error'))
+      : Stream.value(
+          _trips
+              .where((t) => t.groupId == groupId)
+              .toList(growable: false),
+        );
 
   @override
   Stream<List<ActivityLogEntry>> watchActivityLogs(
@@ -1366,6 +1377,152 @@ void main() {
             );
           }
         }
+      },
+    );
+
+    testWidgets(
+      'shows Spanish error banner with Reintentar when trip streams fail and GroupLoadErrorCard when currentGroupProvider fails',
+      (tester) async {
+        final groupRepo = _FakeGroupRepository(
+          group: baseGroup,
+          members: sampleMembers,
+        );
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [decTrip1, decTrip2],
+          failWatchAllTrips: true,
+          failWatchMonthTrips: true,
+        );
+        final settlementRepo = _FakeSettlementRepository(
+          fuelHistory: sampleFuelHistory,
+        );
+        addTearDown(settlementRepo.dispose);
+
+        SharedPreferences.setMockInitialValues({
+          'gasgroup.active_group_id': groupId,
+          'gasgroup.active_member_id': driverId,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final store = LocalPrefsStore(prefs);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(groupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider.overrideWithValue(settlementRepo),
+              selectedYearMonthProvider
+                  .overrideWith(() => _FixedYearMonthNotifier('2026-12')),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const ChartsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('No se pudieron cargar los viajes para las gráficas.'),
+          findsOneWidget,
+        );
+        expect(find.text('Reintentar'), findsOneWidget);
+        expect(find.text('Sin gastos registrados en este periodo'), findsNothing);
+        expect(
+          find.text('Sin asistencias registradas en este periodo'),
+          findsNothing,
+        );
+        expect(find.text('Sin viajes para comparar meses'), findsNothing);
+
+        // Retry after streams recover.
+        tripRepo.failWatchAllTrips = false;
+        tripRepo.failWatchMonthTrips = false;
+        await tester.tap(find.text('Reintentar'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MemberSpendChart), findsOneWidget);
+        expect(find.byType(AttendanceChart), findsOneWidget);
+        expect(find.byType(MonthlyTrendChart), findsOneWidget);
+
+        // Now fail currentGroupProvider on startup -> shows Reintentar + Volver al inicio.
+        final offlineGroupRepo = _FakeGroupRepository(
+          group: baseGroup,
+          members: sampleMembers,
+        )..failWatchGroup = true;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(offlineGroupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider.overrideWithValue(settlementRepo),
+              selectedYearMonthProvider
+                  .overrideWith(() => _FixedYearMonthNotifier('2026-12')),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const ChartsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No se pudo cargar el grupo activo'), findsOneWidget);
+        expect(find.text('Reintentar'), findsOneWidget);
+        expect(find.text('Volver al inicio'), findsOneWidget);
+
+        // Retry after group connection recovers.
+        offlineGroupRepo.failWatchGroup = false;
+        await tester.tap(find.text('Reintentar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Gráficas y Balance'), findsOneWidget);
+        expect(find.text('GasGroup UAH'), findsOneWidget);
+
+        // Fail on a fresh startup and tap Volver al inicio -> clears session.
+        final logoutGroupRepo = _FakeGroupRepository(
+          group: baseGroup,
+          members: sampleMembers,
+        )..failWatchGroup = true;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(logoutGroupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider.overrideWithValue(settlementRepo),
+              selectedYearMonthProvider
+                  .overrideWith(() => _FixedYearMonthNotifier('2026-12')),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const ChartsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Volver al inicio'));
+        await tester.pumpAndSettle();
+
+        expect(store.activeGroupId, isNull);
+        expect(store.activeMemberId, isNull);
       },
     );
   });

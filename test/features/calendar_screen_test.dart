@@ -26,14 +26,17 @@ class _FakeGroupRepository implements GroupRepository {
   _FakeGroupRepository({
     required this.group,
     required this.members,
+    this.failWatchGroup = false,
   });
 
   final GroupConfig group;
   final List<Member> members;
+  bool failWatchGroup;
 
   @override
-  Stream<GroupConfig?> watchGroup(String groupId) =>
-      Stream.value(group.id == groupId ? group : null);
+  Stream<GroupConfig?> watchGroup(String groupId) => failWatchGroup
+      ? Stream<GroupConfig?>.error(Exception('offline'))
+      : Stream.value(group.id == groupId ? group : null);
 
   @override
   Stream<List<Member>> watchMembers(String groupId) => Stream.value(
@@ -59,6 +62,7 @@ class _FakeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) =>
       throw UnimplementedError();
 
@@ -1039,6 +1043,90 @@ void main() {
         final container =
             ProviderScope.containerOf(tester.element(find.byType(TodayScreen)));
         expect(container.read(selectedTodayDateProvider), DateTime(2026, 12, 3));
+      },
+    );
+
+    testWidgets(
+      'shows Reintentar and Volver al inicio error card when currentGroupProvider fails offline',
+      (tester) async {
+        final groupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: sampleMembers,
+          failWatchGroup: true,
+        );
+        final tripRepo = _FakeTripRepository();
+        addTearDown(tripRepo.dispose);
+
+        SharedPreferences.setMockInitialValues({
+          'gasgroup.active_group_id': groupId,
+          'gasgroup.active_member_id': driverId,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final store = LocalPrefsStore(prefs);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(groupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider
+                  .overrideWithValue(_FakeSettlementRepository()),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const CalendarScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No se pudo cargar el grupo activo'), findsOneWidget);
+        expect(find.text('Reintentar'), findsOneWidget);
+        expect(find.text('Volver al inicio'), findsOneWidget);
+
+        // Retry after connection recovers.
+        groupRepo.failWatchGroup = false;
+        await tester.tap(find.text('Reintentar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Calendario'), findsOneWidget);
+        expect(find.text('GasGroup UAH'), findsOneWidget);
+
+        // Re-mount failing offline on startup and tap Volver al inicio -> clears session.
+        groupRepo.failWatchGroup = true;
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(groupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider
+                  .overrideWithValue(_FakeSettlementRepository()),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const CalendarScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Volver al inicio'), findsOneWidget);
+        await tester.tap(find.text('Volver al inicio'));
+        await tester.pumpAndSettle();
+
+        expect(store.activeGroupId, isNull);
+        expect(store.activeMemberId, isNull);
       },
     );
   });

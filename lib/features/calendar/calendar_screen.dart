@@ -62,10 +62,27 @@ class CalendarScreen extends ConsumerWidget {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    if (group == null && (groupAsync.isLoading || membersAsync.isLoading)) {
+    if (group == null && groupAsync.isLoading) {
       return const Scaffold(
         body: SafeArea(
           child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+
+    if (group == null) {
+      return Scaffold(
+        body: SafeArea(
+          child: GroupLoadErrorCard(
+            onRetry: () {
+              ref.invalidate(currentGroupProvider);
+              if (membersAsync.hasError) {
+                ref.invalidate(groupMembersProvider);
+              }
+            },
+            onBackToStart: () =>
+                ref.read(sessionProvider.notifier).clearSession(),
+          ),
         ),
       );
     }
@@ -111,7 +128,7 @@ class CalendarScreen extends ConsumerWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _CalendarHeader(
-                groupName: group?.name,
+                groupName: group.name,
                 isMonthClosed: isMonthClosed,
                 showJumpToCurrentMonth: normalizedYearMonth != currentYearMonth,
                 onJumpToCurrentMonth: () => ref

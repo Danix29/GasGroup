@@ -19,6 +19,7 @@ class LocalPrefsStore {
       'gasgroup.cached_fuel_payload_json';
   static const String _cachedFuelFetchedAtKey =
       'gasgroup.cached_fuel_fetched_at';
+  static const String _cachedFuelTypeKey = 'gasgroup.cached_fuel_type_key';
 
   /// Selected display mode (`system` by default).
   AppDisplayMode get displayMode =>
@@ -106,13 +107,29 @@ class LocalPrefsStore {
     return DateTime.tryParse(raw);
   }
 
-  /// Stores the cached fuel payload [json] and [fetchedAt] timestamp.
-  Future<void> saveCachedFuelPayload(String json, DateTime fetchedAt) async {
+  /// Fuel type key (`FuelType.dbValue`) associated with the cached payload, if set.
+  String? get cachedFuelTypeKey {
+    final value = _prefs.getString(_cachedFuelTypeKey);
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+
+  /// Stores the cached fuel payload [json], [fetchedAt] timestamp, and optional [fuelTypeKey].
+  Future<void> saveCachedFuelPayload(
+    String json,
+    DateTime fetchedAt, {
+    String? fuelTypeKey,
+  }) async {
     await _prefs.setString(_cachedFuelPayloadJsonKey, json);
     await _prefs.setString(
       _cachedFuelFetchedAtKey,
       fetchedAt.toIso8601String(),
     );
+    if (fuelTypeKey == null || fuelTypeKey.isEmpty) {
+      await _prefs.remove(_cachedFuelTypeKey);
+    } else {
+      await _prefs.setString(_cachedFuelTypeKey, fuelTypeKey);
+    }
   }
 
   /// Clears group/member/role session keys while keeping theme preferences intact.

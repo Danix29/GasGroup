@@ -18,6 +18,7 @@ void main() {
       expect(store.activeViewRoleOverride, isNull);
       expect(store.cachedFuelPayloadJson, isNull);
       expect(store.cachedFuelFetchedAt, isNull);
+      expect(store.cachedFuelTypeKey, isNull);
     });
 
     test('persists and reads back all preferences and cached fuel payload', () async {
@@ -33,7 +34,11 @@ void main() {
       await store.setActiveViewRoleOverride(ActiveViewRole.passenger);
 
       final fetchedAt = DateTime.utc(2026, 12, 11, 14, 30, 15);
-      await store.saveCachedFuelPayload('{"price":1.489}', fetchedAt);
+      await store.saveCachedFuelPayload(
+        '{"price":1.489}',
+        fetchedAt,
+        fuelTypeKey: 'gasolina95',
+      );
 
       final reloaded = LocalPrefsStore(await SharedPreferences.getInstance());
       expect(reloaded.displayMode, AppDisplayMode.amoled);
@@ -44,6 +49,11 @@ void main() {
       expect(reloaded.activeViewRoleOverride, ActiveViewRole.passenger);
       expect(reloaded.cachedFuelPayloadJson, '{"price":1.489}');
       expect(reloaded.cachedFuelFetchedAt, fetchedAt);
+      expect(reloaded.cachedFuelTypeKey, 'gasolina95');
+
+      // Saving a legacy/untagged fuel payload clears any previous fuelTypeKey.
+      await reloaded.saveCachedFuelPayload('{"price":1.499}', fetchedAt);
+      expect(reloaded.cachedFuelTypeKey, isNull);
     });
 
     test('supports clearing nullable fields individually', () async {
@@ -77,7 +87,11 @@ void main() {
       await store.setActiveGroupId('group-abc');
       await store.setActiveMemberId('member-xyz');
       await store.setActiveViewRoleOverride(ActiveViewRole.passenger);
-      await store.saveCachedFuelPayload('{"ok":true}', DateTime(2026, 12, 11, 9, 0));
+      await store.saveCachedFuelPayload(
+        '{"ok":true}',
+        DateTime(2026, 12, 11, 9, 0),
+        fuelTypeKey: 'gasoleoA',
+      );
 
       await store.clearSession();
 
@@ -89,6 +103,7 @@ void main() {
       expect(store.startTab, StartTabPreference.calendar);
       expect(store.cachedFuelPayloadJson, '{"ok":true}');
       expect(store.cachedFuelFetchedAt, DateTime(2026, 12, 11, 9, 0));
+      expect(store.cachedFuelTypeKey, 'gasoleoA');
     });
   });
 }

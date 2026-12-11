@@ -351,6 +351,7 @@ class SupabaseTripDataSource implements TripDataSource {
     required Trip trip,
     required List<TripParticipant> participants,
     required String actorMemberId,
+    String? activitySummary,
   }) async {
     if (trip.id.trim().isEmpty) {
       throw ArgumentError.value(
@@ -361,45 +362,34 @@ class SupabaseTripDataSource implements TripDataSource {
     }
 
     final actor = _normalizeUuid(actorMemberId);
-    final row = await _client
-        .from('trips')
-        .update({
-          'trip_date': _formatIsoDate(trip.tripDate),
-          'is_special': trip.isSpecial,
-          'mode': trip.mode.dbValue,
-          'distance_km': trip.distanceKm,
-          'fuel_price_per_l': trip.fuelPricePerL,
-          'fuel_source_label': trip.fuelSourceLabel,
-          'total_cost': trip.totalCost,
-          'notes': trip.notes,
-          'updated_by': actor,
-        })
-        .eq('id', trip.id)
-        .select()
-        .single();
+    final response = await _client.rpc<dynamic>(
+      'update_trip_with_participants',
+      params: {
+        'p_trip_id': trip.id,
+        'p_group_id': trip.groupId,
+        'p_trip_date': _formatIsoDate(trip.tripDate),
+        'p_mode': trip.mode.dbValue,
+        'p_distance_km': trip.distanceKm,
+        'p_fuel_price_per_l': trip.fuelPricePerL,
+        'p_fuel_source_label': trip.fuelSourceLabel,
+        'p_total_cost': trip.totalCost,
+        'p_notes': trip.notes,
+        'p_actor_member_id': actor,
+        'p_participants':
+            participants.map((p) => p.toRpcJson()).toList(growable: false),
+        'p_activity_summary': activitySummary,
+      },
+    );
 
-    await _client.from('trip_participants').delete().eq('trip_id', trip.id);
-    var savedParticipants = participants
-        .map((p) => p.copyWith(tripId: trip.id))
-        .toList(growable: false);
-    if (participants.isNotEmpty) {
-      final insertedRows = await _client
-          .from('trip_participants')
-          .insert(
-            participants
-                .map((p) => p.copyWith(id: '', tripId: trip.id).toJson())
-                .toList(growable: false),
-          )
-          .select();
-      savedParticipants = insertedRows
-          .map(
-            (r) => TripParticipant.fromJson(Map<String, dynamic>.from(r)),
-          )
-          .toList(growable: false);
-    }
-
-    final saved = Trip.fromJson(row);
-    return saved.copyWith(participants: savedParticipants);
+    final rowMap = response is List
+        ? Map<String, dynamic>.from(response.first as Map)
+        : Map<String, dynamic>.from(response as Map);
+    final saved = Trip.fromJson(rowMap);
+    return saved.copyWith(
+      participants: participants
+          .map((p) => p.copyWith(tripId: saved.id))
+          .toList(growable: false),
+    );
   }
 
   @override

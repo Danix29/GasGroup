@@ -346,6 +346,78 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.create_group_with_members(
+  p_invite_code TEXT,
+  p_name TEXT,
+  p_base_distance_km NUMERIC,
+  p_consumption_l_per_100km NUMERIC,
+  p_fuel_type TEXT,
+  p_driver_pin_hash TEXT,
+  p_members JSONB,
+  p_group_id UUID DEFAULT NULL
+)
+RETURNS public.groups
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := auth.uid();
+  v_group_id UUID := COALESCE(p_group_id, gen_random_uuid());
+  v_group public.groups%ROWTYPE;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'UNAUTHENTICATED'
+      USING ERRCODE = '28000',
+            DETAIL = 'Anonymous or authenticated Supabase session is required to create a group.';
+  END IF;
+
+  INSERT INTO public.groups (
+    id,
+    invite_code,
+    name,
+    base_distance_km,
+    consumption_l_per_100km,
+    fuel_type,
+    driver_pin_hash,
+    created_by_uid
+  )
+  VALUES (
+    v_group_id,
+    upper(trim(p_invite_code)),
+    trim(p_name),
+    p_base_distance_km,
+    p_consumption_l_per_100km,
+    p_fuel_type,
+    NULLIF(trim(coalesce(p_driver_pin_hash, '')), ''),
+    v_uid
+  )
+  RETURNING *
+  INTO v_group;
+
+  IF p_members IS NOT NULL AND jsonb_array_length(p_members) > 0 THEN
+    INSERT INTO public.members (
+      group_id,
+      name,
+      role,
+      color_hex,
+      avatar_icon,
+      is_active
+    )
+    SELECT
+      v_group.id,
+      trim(elem->>'name'),
+      elem->>'role',
+      elem->>'color_hex',
+      elem->>'avatar_icon',
+      COALESCE((elem->>'is_active')::BOOLEAN, true)
+    FROM jsonb_array_elements(p_members) AS elem;
+  END IF;
+
+  RETURN v_group;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.upsert_standard_trip(
   p_group_id UUID,
   p_trip_date DATE,
@@ -453,14 +525,112 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.update_trip_with_participants(
+  p_trip_id UUID,
+  p_group_id UUID,
+  p_trip_date DATE,
+  p_mode TEXT,
+  p_distance_km NUMERIC,
+  p_fuel_price_per_l NUMERIC,
+  p_fuel_source_label TEXT,
+  p_total_cost NUMERIC,
+  p_notes TEXT,
+  p_actor_member_id UUID,
+  p_participants JSONB,
+  p_activity_summary TEXT DEFAULT NULL
+)
+RETURNS public.trips
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_trip public.trips%ROWTYPE;
+BEGIN
+  IF NOT public.is_group_member(p_group_id) THEN
+    RAISE EXCEPTION 'FORBIDDEN'
+      USING ERRCODE = '42501',
+            DETAIL = 'Caller does not belong to this group.';
+  END IF;
+
+  UPDATE public.trips
+  SET
+    trip_date = p_trip_date,
+    mode = p_mode,
+    distance_km = p_distance_km,
+    fuel_price_per_l = p_fuel_price_per_l,
+    fuel_source_label = p_fuel_source_label,
+    total_cost = p_total_cost,
+    notes = p_notes,
+    updated_by = p_actor_member_id,
+    updated_at = now()
+  WHERE id = p_trip_id
+    AND group_id = p_group_id
+  RETURNING *
+  INTO v_trip;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TRIP_NOT_FOUND'
+      USING ERRCODE = 'P0002',
+            DETAIL = 'Trip not found in this group.';
+  END IF;
+
+  DELETE FROM public.trip_participants
+  WHERE trip_id = v_trip.id;
+
+  IF p_participants IS NOT NULL AND jsonb_array_length(p_participants) > 0 THEN
+    INSERT INTO public.trip_participants (trip_id, member_id, leg, share_amount)
+    SELECT
+      v_trip.id,
+      (elem->>'member_id')::UUID,
+      elem->>'leg',
+      (elem->>'share_amount')::NUMERIC(10,4)
+    FROM jsonb_array_elements(p_participants) AS elem;
+  END IF;
+
+  IF p_activity_summary IS NOT NULL AND length(trim(p_activity_summary)) > 0 THEN
+    INSERT INTO public.activity_logs (
+      group_id,
+      trip_id,
+      actor_member_id,
+      action,
+      summary
+    )
+    VALUES (
+      p_group_id,
+      v_trip.id,
+      p_actor_member_id,
+      'trip_updated',
+      p_activity_summary
+    );
+  END IF;
+
+  RETURN v_trip;
+END;
+$$;
+
 REVOKE ALL ON FUNCTION public.join_group_by_code(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.join_group_by_code(TEXT) TO authenticated, anon;
+
+REVOKE ALL ON FUNCTION public.create_group_with_members(
+  TEXT, TEXT, NUMERIC, NUMERIC, TEXT, TEXT, JSONB, UUID
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.create_group_with_members(
+  TEXT, TEXT, NUMERIC, NUMERIC, TEXT, TEXT, JSONB, UUID
+) TO authenticated, anon;
 
 REVOKE ALL ON FUNCTION public.upsert_standard_trip(
   UUID, DATE, TEXT, NUMERIC, NUMERIC, TEXT, NUMERIC, TEXT, UUID, JSONB, TEXT
 ) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.upsert_standard_trip(
   UUID, DATE, TEXT, NUMERIC, NUMERIC, TEXT, NUMERIC, TEXT, UUID, JSONB, TEXT
+) TO authenticated, anon;
+
+REVOKE ALL ON FUNCTION public.update_trip_with_participants(
+  UUID, UUID, DATE, TEXT, NUMERIC, NUMERIC, TEXT, NUMERIC, TEXT, UUID, JSONB, TEXT
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.update_trip_with_participants(
+  UUID, UUID, DATE, TEXT, NUMERIC, NUMERIC, TEXT, NUMERIC, TEXT, UUID, JSONB, TEXT
 ) TO authenticated, anon;
 
 -- ============================================================================

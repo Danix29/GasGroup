@@ -89,6 +89,7 @@ class _FakeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) =>
       throw UnimplementedError();
 
@@ -1134,6 +1135,62 @@ void main() {
           tester.widget<Text>(retryAvgPriceText).data,
           '1,519 €/L',
         );
+      },
+    );
+
+    testWidgets(
+      'CarFuelSection preserves 2-decimal metrics without rounding to 1 decimal and resets manual price controller when cleared',
+      (tester) async {
+        final groupRepo = _FakeGroupRepository(
+          group: baseGroup.copyWith(
+            baseDistanceKm: 24.25,
+            consumptionLPer100Km: 6.55,
+            manualPriceOverride: 1.599,
+          ),
+          members: sampleMembers,
+        );
+        final fuelService = _FakeFuelPriceService();
+        addTearDown(groupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: groupRepo,
+          fuelService: fuelService,
+        );
+
+        final distanceField = tester.widget<TextFormField>(
+          find.byKey(const ValueKey('car_distance_field')),
+        );
+        final consumptionField = tester.widget<TextFormField>(
+          find.byKey(const ValueKey('car_consumption_field')),
+        );
+        expect(distanceField.controller?.text, '24.25');
+        expect(consumptionField.controller?.text, '6.55');
+
+        // Also verifies trailing zero trimming for whole numbers (24.0 -> "24").
+        await groupRepo.updateGroupConfig(
+          groupRepo.group.copyWith(baseDistanceKm: 24.0, consumptionLPer100Km: 6.5),
+        );
+        await tester.pumpAndSettle();
+        expect(distanceField.controller?.text, '24');
+        expect(consumptionField.controller?.text, '6.5');
+
+        // Turn manual override OFF -> clears manualPriceOverride to null and resets controller.
+        final manualSwitch = find.byKey(const ValueKey('manual_price_switch'));
+        await tester.ensureVisible(manualSwitch);
+        await tester.tap(manualSwitch);
+        await tester.pumpAndSettle();
+
+        expect(groupRepo.group.manualPriceOverride, isNull);
+
+        // Turn manual override ON again -> fills current live price (1.519), not stale 1.599.
+        await tester.tap(manualSwitch);
+        await tester.pumpAndSettle();
+
+        final manualField = tester.widget<TextFormField>(
+          find.byKey(const ValueKey('manual_price_field')),
+        );
+        expect(manualField.controller?.text, '1.519');
       },
     );
   });

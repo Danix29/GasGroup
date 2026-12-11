@@ -160,7 +160,7 @@ class _StationSearchSheetState extends ConsumerState<StationSearchSheet> {
         );
     if (!isAllMadrid && mounted) {
       final corridorAverage =
-          result.overallAveragePrice ?? _extractCorridorAverage(result);
+          _extractCorridorAverage(result) ?? result.overallAveragePrice;
       if (corridorAverage != null && corridorAverage != _corridorAveragePrice) {
         setState(() => _corridorAveragePrice = corridorAverage);
       }

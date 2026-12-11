@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -73,6 +75,19 @@ double? _parsePositiveDecimal(String raw) {
     return null;
   }
   return value;
+}
+
+String _generateUuidV4() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-'
+      '${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-'
+      '${hex.substring(16, 20)}-'
+      '${hex.substring(20, 32)}';
 }
 
 String _targetRouteForStartTab(StartTabPreference preference) {
@@ -210,7 +225,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
     try {
       final groupRepo = ref.read(groupRepositoryProvider);
-      var createdGroup = await groupRepo.createGroup(
+      final groupId = _generateUuidV4();
+      final pinHash = pin.isEmpty ? null : PinHasher.hashPin(pin, groupId);
+      final createdGroup = await groupRepo.createGroup(
+        groupId: groupId,
         name: _groupNameController.text.trim(),
         baseDistanceKm: distanceKm,
         consumptionLPer100Km: consumption,
@@ -219,14 +237,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         driverColorHex: _driverColorHex,
         driverAvatarIcon: _driverAvatarIcon,
         initialFriends: friends,
-        driverPinHash: null,
+        driverPinHash: pinHash,
       );
-
-      if (pin.isNotEmpty) {
-        final pinHash = PinHasher.hashPin(pin, createdGroup.id);
-        createdGroup = createdGroup.copyWith(driverPinHash: pinHash);
-        await groupRepo.updateGroupConfig(createdGroup);
-      }
 
       final members = await groupRepo
           .watchMembers(createdGroup.id)

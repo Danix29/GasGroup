@@ -71,10 +71,11 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
 
   void _initializeFromContext({
     required GroupConfig? group,
+    required bool hasMembersLoaded,
     required List<Member> activeMembers,
   }) {
     if (_initialized) return;
-    if (group == null || activeMembers.isEmpty) return;
+    if (group == null || !hasMembersLoaded) return;
 
     _initialized = true;
     final activeIds = activeMembers.map((m) => m.id).toSet();
@@ -82,13 +83,9 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
 
     if (existing != null) {
       _notesController.text = existing.notes ?? '';
-      final existingParticipantIds = existing.participants
+      _selectedMemberIds = existing.participants
           .map((p) => p.memberId)
-          .where(activeIds.contains)
           .toSet();
-      _selectedMemberIds = existingParticipantIds.isNotEmpty
-          ? existingParticipantIds
-          : Set<String>.from(activeIds);
 
       final isDistanceFormula = existing.distanceKm > 0 &&
           existing.fuelPricePerL > 0 &&
@@ -120,7 +117,8 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
   @override
   Widget build(BuildContext context) {
     final group = ref.watch(currentGroupProvider).value;
-    final members = ref.watch(groupMembersProvider).value ?? const <Member>[];
+    final membersAsync = ref.watch(groupMembersProvider);
+    final members = membersAsync.value ?? const <Member>[];
     final activeMembers =
         members.where((m) => m.isActive).toList(growable: false);
     final activeMember = ref.watch(activeMemberProvider);
@@ -128,7 +126,11 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
     final closedMonths =
         ref.watch(closedMonthsProvider).value ?? const <String>{};
 
-    _initializeFromContext(group: group, activeMembers: activeMembers);
+    _initializeFromContext(
+      group: group,
+      hasMembersLoaded: membersAsync.hasValue,
+      activeMembers: activeMembers,
+    );
 
     final normalizedDate = normalizeCalendarDate(widget.date);
     final yearMonth = formatYearMonth(normalizedDate);
@@ -138,12 +140,23 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    if (group == null) {
+    if (group == null || (!membersAsync.hasValue && membersAsync.isLoading)) {
       return const Padding(
         padding: EdgeInsets.all(24),
         child: Center(child: CircularProgressIndicator()),
       );
     }
+
+    final existingParticipantIds = widget.existingTrip == null
+        ? const <String>{}
+        : widget.existingTrip!.participants.map((p) => p.memberId).toSet();
+    final selectableMembers = widget.existingTrip == null
+        ? activeMembers
+        : members
+            .where(
+              (m) => m.isActive || existingParticipantIds.contains(m.id),
+            )
+            .toList(growable: false);
 
     final liveQuote = resolveFuelQuote(
       group: group,
@@ -165,7 +178,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
             ?.id ??
         '';
     final membersById = {for (final m in members) m.id: m};
-    final orderedSelectedIds = activeMembers
+    final orderedSelectedIds = selectableMembers
         .where((m) => _selectedMemberIds.contains(m.id))
         .map((m) => m.id)
         .toList(growable: false);
@@ -360,21 +373,29 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
               ),
             ),
             const SizedBox(height: 10),
-            MemberChipSelector(
-              members: activeMembers,
-              selectedIds: _selectedMemberIds,
-              enabled: !isMonthClosed && !_isSaving,
-              onToggle: (memberId) {
-                setState(() {
-                  _errorMessage = null;
-                  if (_selectedMemberIds.contains(memberId)) {
-                    _selectedMemberIds.remove(memberId);
-                  } else {
-                    _selectedMemberIds.add(memberId);
-                  }
-                });
-              },
-            ),
+            if (selectableMembers.isEmpty)
+              Text(
+                'No hay miembros disponibles para este viaje.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              )
+            else
+              MemberChipSelector(
+                members: selectableMembers,
+                selectedIds: _selectedMemberIds,
+                enabled: !isMonthClosed && !_isSaving,
+                onToggle: (memberId) {
+                  setState(() {
+                    _errorMessage = null;
+                    if (_selectedMemberIds.contains(memberId)) {
+                      _selectedMemberIds.remove(memberId);
+                    } else {
+                      _selectedMemberIds.add(memberId);
+                    }
+                  });
+                },
+              ),
             const SizedBox(height: 16),
             TripCostPreviewBanner(
               calculation: calculation,

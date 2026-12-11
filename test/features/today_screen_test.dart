@@ -29,6 +29,7 @@ class _FakeGroupRepository implements GroupRepository {
 
   GroupConfig group;
   List<Member> members;
+  bool failWatchGroup = false;
   final _groupController = StreamController<GroupConfig?>.broadcast();
   final _membersController = StreamController<List<Member>>.broadcast();
 
@@ -41,7 +42,11 @@ class _FakeGroupRepository implements GroupRepository {
   Stream<GroupConfig?> watchGroup(String groupId) {
     Future<void>.microtask(() {
       if (!_groupController.isClosed) {
-        _groupController.add(group.id == groupId ? group : null);
+        if (failWatchGroup) {
+          _groupController.addError(Exception('offline'));
+        } else {
+          _groupController.add(group.id == groupId ? group : null);
+        }
       }
     });
     return _groupController.stream;
@@ -78,6 +83,7 @@ class _FakeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) =>
       throw UnimplementedError();
 
@@ -110,11 +116,13 @@ class _FakeTripRepository implements TripRepository {
   _FakeTripRepository({
     List<Trip> initialTrips = const [],
     Set<String> closedMonths = const {},
+    this.failWatchMonthTrips = false,
   })  : _trips = List<Trip>.from(initialTrips),
         _closedMonths = Set<String>.from(closedMonths);
 
   final List<Trip> _trips;
   final Set<String> _closedMonths;
+  bool failWatchMonthTrips;
   final Map<String, StreamController<List<Trip>>> _monthControllers = {};
   final List<Trip> upsertedStandardTrips = [];
   final List<Trip> createdSpecialTrips = [];
@@ -148,7 +156,11 @@ class _FakeTripRepository implements TripRepository {
     );
     Future<void>.microtask(() {
       if (!controller.isClosed) {
-        controller.add(_tripsForMonth(yearMonth));
+        if (failWatchMonthTrips) {
+          controller.addError(Exception('trips offline'));
+        } else {
+          controller.add(_tripsForMonth(yearMonth));
+        }
       }
     });
     return controller.stream;
@@ -1420,6 +1432,343 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Usar precio actual (1,520 €/L)'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'editing an existing standard trip preserves archived participants in chips and saved payload while hiding non-participant archived members',
+      (tester) async {
+        const otherArchivedId = 'm-pablo-archived';
+        final membersWithTwoArchived = [
+          ...sampleMembers,
+          Member(
+            id: otherArchivedId,
+            groupId: groupId,
+            name: 'Pablo Archivado',
+            role: MemberRole.passenger,
+            colorHex: '#06B6D4',
+            avatarIcon: 'person',
+            isActive: false,
+            archivedAt: DateTime.utc(2026, 10, 1),
+          ),
+        ];
+
+        final existingTripWithArchived = Trip(
+          id: 'trip-archived-std',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 2.34,
+          participants: const [
+            TripParticipant(
+              id: 'tp-a1',
+              tripId: 'trip-archived-std',
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+            TripParticipant(
+              id: 'tp-a2',
+              tripId: 'trip-archived-std',
+              memberId: archivedId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+          ],
+        );
+
+        final groupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: membersWithTwoArchived,
+        );
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [existingTripWithArchived],
+        );
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Viaje estándar (guardado)'), findsOneWidget);
+        expect(find.text('Marta Archivada'), findsOneWidget);
+        expect(find.text('(archivado)'), findsOneWidget);
+        expect(find.text('Pablo Archivado'), findsNothing);
+        expect(find.text('Reparto equitativo (2 personas)'), findsOneWidget);
+        expect(find.text('1,17 € / pers.'), findsOneWidget);
+
+        final updateBtn = find.text('Actualizar viaje');
+        await tester.ensureVisible(updateBtn);
+        await tester.tap(updateBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final saved = tripRepo.upsertedStandardTrips.single;
+        expect(
+          saved.participants.map((p) => p.memberId).toList(),
+          [driverId, archivedId],
+        );
+
+        // New trip on another day still hides all archived members.
+        await tester.ensureVisible(find.byTooltip('Día siguiente'));
+        await tester.tap(find.byTooltip('Día siguiente'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Guardar viaje'), findsOneWidget);
+        expect(find.text('Marta Archivada'), findsNothing);
+        expect(find.text('Pablo Archivado'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'SpecialTripSheet editing a special trip whose participants are all archived preserves them instead of falling back to active members',
+      (tester) async {
+        final archivedOnlySpecial = Trip(
+          id: 'special-archived-only',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: true,
+          mode: TripMode.custom,
+          distanceKm: 0.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 6.00,
+          notes: 'Viaje histórico',
+          participants: const [
+            TripParticipant(
+              id: 'tp-sp-arch',
+              tripId: 'special-archived-only',
+              memberId: archivedId,
+              leg: TripLeg.both,
+              shareAmount: 6.00,
+            ),
+          ],
+        );
+
+        final groupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: sampleMembers,
+        );
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [archivedOnlySpecial],
+        );
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final specialCard = find.text('Viaje histórico');
+        await tester.ensureVisible(specialCard);
+        await tester.tap(specialCard);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SpecialTripSheet), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.text('Marta Archivada'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.text('(archivado)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.text('Reparto equitativo (1 personas)'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Actualizar viaje especial'));
+        await tester.tap(find.text('Actualizar viaje especial'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.updatedTrips, hasLength(1));
+        expect(
+          tripRepo.updatedTrips.single.participants
+              .map((p) => p.memberId)
+              .toList(),
+          [archivedId],
+        );
+      },
+    );
+
+    testWidgets(
+      'shows Spanish error banner with Reintentar when monthTripsProvider fails and error card with Volver al inicio when currentGroupProvider fails',
+      (tester) async {
+        final groupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: sampleMembers,
+        );
+        final tripRepo = _FakeTripRepository(
+          failWatchMonthTrips: true,
+        );
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        SharedPreferences.setMockInitialValues({
+          'gasgroup.active_group_id': groupRepo.group.id,
+          'gasgroup.active_member_id': driverId,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final store = LocalPrefsStore(prefs);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(groupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider
+                  .overrideWithValue(_FakeSettlementRepository()),
+              fuelPriceServiceProvider
+                  .overrideWithValue(_FakeFuelPriceService()),
+            ],
+            child: _InitialDateBootstrapper(
+              initialDate: targetDate,
+              child: MaterialApp(
+                theme: ThemeEngine.buildTheme(
+                  colorTheme: AppColorTheme.minimal,
+                  displayMode: AppDisplayMode.light,
+                  platformBrightness: Brightness.light,
+                ),
+                home: const TodayScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trip stream error shows error banner + Reintentar instead of silent unsaved card.
+        expect(
+          find.textContaining('No se pudieron cargar los viajes del mes'),
+          findsOneWidget,
+        );
+        expect(find.text('Reintentar'), findsOneWidget);
+        expect(find.text('Guardar viaje'), findsNothing);
+
+        // Retry after trip stream recovers.
+        tripRepo.failWatchMonthTrips = false;
+        await tester.tap(find.text('Reintentar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Guardar viaje'), findsOneWidget);
+
+        // Now simulate currentGroupProvider failing offline on startup -> shows Reintentar + Volver al inicio.
+        final offlineGroupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: sampleMembers,
+        )..failWatchGroup = true;
+        addTearDown(offlineGroupRepo.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(offlineGroupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider
+                  .overrideWithValue(_FakeSettlementRepository()),
+              fuelPriceServiceProvider
+                  .overrideWithValue(_FakeFuelPriceService()),
+            ],
+            child: _InitialDateBootstrapper(
+              initialDate: targetDate,
+              child: MaterialApp(
+                theme: ThemeEngine.buildTheme(
+                  colorTheme: AppColorTheme.minimal,
+                  displayMode: AppDisplayMode.light,
+                  platformBrightness: Brightness.light,
+                ),
+                home: const TodayScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('No se pudo cargar el grupo activo'), findsOneWidget);
+        expect(find.text('Reintentar'), findsOneWidget);
+        expect(find.text('Volver al inicio'), findsOneWidget);
+
+        // Retry after group connection recovers.
+        offlineGroupRepo.failWatchGroup = false;
+        await tester.tap(find.text('Reintentar'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('GasGroup UAH'), findsOneWidget);
+
+        // Fail on a fresh startup and tap Volver al inicio -> clears session.
+        final logoutGroupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: sampleMembers,
+        )..failWatchGroup = true;
+        addTearDown(logoutGroupRepo.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(logoutGroupRepo),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider
+                  .overrideWithValue(_FakeSettlementRepository()),
+              fuelPriceServiceProvider
+                  .overrideWithValue(_FakeFuelPriceService()),
+            ],
+            child: _InitialDateBootstrapper(
+              initialDate: targetDate,
+              child: MaterialApp(
+                theme: ThemeEngine.buildTheme(
+                  colorTheme: AppColorTheme.minimal,
+                  displayMode: AppDisplayMode.light,
+                  platformBrightness: Brightness.light,
+                ),
+                home: const TodayScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Volver al inicio'));
+        await tester.pumpAndSettle();
+
+        expect(store.activeGroupId, isNull);
+        expect(store.activeMemberId, isNull);
       },
     );
   });

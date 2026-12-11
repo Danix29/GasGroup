@@ -9,6 +9,7 @@ import '../../core/utils/currency_format.dart';
 import '../../domain/models/fuel_models.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/trip_models.dart';
+import '../today/today_shared_widgets.dart';
 import 'attendance_chart.dart';
 import 'fuel_history_chart.dart';
 import 'member_spend_chart.dart';
@@ -221,13 +222,35 @@ class _ChartsScreenState extends ConsumerState<ChartsScreen> {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    if (group == null && (groupAsync.isLoading || membersAsync.isLoading)) {
+    if (group == null && groupAsync.isLoading) {
       return const Scaffold(
         body: SafeArea(
           child: Center(child: CircularProgressIndicator()),
         ),
       );
     }
+
+    if (group == null) {
+      return Scaffold(
+        body: SafeArea(
+          child: GroupLoadErrorCard(
+            onRetry: () {
+              ref.invalidate(currentGroupProvider);
+              if (membersAsync.hasError) {
+                ref.invalidate(groupMembersProvider);
+              }
+            },
+            onBackToStart: () =>
+                ref.read(sessionProvider.notifier).clearSession(),
+          ),
+        ),
+      );
+    }
+
+    final hasTripsError = allTripsAsync.hasError || monthTripsAsync.hasError;
+    final isTripsUnavailable =
+        (allTripsAsync.hasError && !allTripsAsync.hasValue) ||
+            (monthTripsAsync.hasError && !monthTripsAsync.hasValue);
 
     return Scaffold(
       body: SafeArea(
@@ -249,7 +272,7 @@ class _ChartsScreenState extends ConsumerState<ChartsScreen> {
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        if (group != null && group.name.isNotEmpty)
+                        if (group.name.isNotEmpty)
                           Text(
                             group.name,
                             maxLines: 1,
@@ -315,28 +338,40 @@ class _ChartsScreenState extends ConsumerState<ChartsScreen> {
                 },
               ),
               const SizedBox(height: 12),
-              FuelHistoryChart(
-                snapshots: periodSnapshots,
-                periodTrips: periodTrips,
-                fuelType: group?.fuelType ?? FuelType.gasolina95,
-                stationName: group?.stationName,
-                isLoading: fuelHistoryAsync.isLoading,
-              ),
-              const SizedBox(height: 12),
-              MemberSpendChart(
-                allMembers: members,
-                periodTrips: periodTrips,
-              ),
-              const SizedBox(height: 12),
-              AttendanceChart(
-                allMembers: members,
-                periodTrips: periodTrips,
-              ),
-              const SizedBox(height: 12),
-              MonthlyTrendChart(
-                periodTrips: periodTrips,
-              ),
-              const SizedBox(height: 12),
+              if (hasTripsError) ...[
+                TripsLoadErrorBanner(
+                  message: 'No se pudieron cargar los viajes para las gráficas.',
+                  onRetry: () {
+                    ref.invalidate(allTripsProvider);
+                    ref.invalidate(monthTripsProvider(normalizedYearMonth));
+                  },
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (!isTripsUnavailable) ...[
+                FuelHistoryChart(
+                  snapshots: periodSnapshots,
+                  periodTrips: periodTrips,
+                  fuelType: group.fuelType,
+                  stationName: group.stationName,
+                  isLoading: fuelHistoryAsync.isLoading,
+                ),
+                const SizedBox(height: 12),
+                MemberSpendChart(
+                  allMembers: members,
+                  periodTrips: periodTrips,
+                ),
+                const SizedBox(height: 12),
+                AttendanceChart(
+                  allMembers: members,
+                  periodTrips: periodTrips,
+                ),
+                const SizedBox(height: 12),
+                MonthlyTrendChart(
+                  periodTrips: periodTrips,
+                ),
+                const SizedBox(height: 12),
+              ],
               SettlementPanel(
                 yearMonth: normalizedYearMonth,
                 onShareText: widget.onShareText,

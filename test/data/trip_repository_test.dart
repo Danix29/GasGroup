@@ -158,13 +158,26 @@ class _FakeSupabaseClient extends Fake implements SupabaseClient {
   _FakeSupabaseClient({
     required this.tables,
     required this.realtimeChannel,
+    this.onRpc,
   });
 
   final Map<String, SupabaseQueryBuilder> tables;
   final _FakeRealtimeChannel realtimeChannel;
+  final Future<dynamic> Function(String fn, Map<String, dynamic>? params)? onRpc;
 
   @override
   SupabaseQueryBuilder from(String table) => tables[table]!;
+
+  @override
+  PostgrestFilterBuilder<T> rpc<T>(
+    String fn, {
+    Map<String, dynamic>? params,
+    dynamic get = false,
+  }) {
+    return _FakePostgrestFilterBuilder<T>(
+      () async => (await onRpc!(fn, params)) as T,
+    );
+  }
 
   @override
   RealtimeChannel channel(
@@ -907,6 +920,68 @@ void main() {
 
         await sub.cancel();
         expect(channel.removed, isTrue);
+      },
+    );
+
+    test(
+      'updateTrip calls atomic update_trip_with_participants RPC in a single transaction',
+      () async {
+        String? calledFn;
+        Map<String, dynamic>? calledParams;
+        final channel = _FakeRealtimeChannel();
+        final client = _FakeSupabaseClient(
+          realtimeChannel: channel,
+          tables: const {},
+          onRpc: (fn, params) async {
+            calledFn = fn;
+            calledParams = params;
+            return {
+              ...buildTripRow(id: 'trip-special-upd'),
+              'is_special': true,
+              'mode': 'custom',
+              'distance_km': 18.0,
+              'notes': 'Actualizado atómico',
+              'updated_by': driverId,
+            };
+          },
+        );
+
+        final ds = SupabaseTripDataSource(client);
+        final saved = await ds.updateTrip(
+          trip: sampleSpecialTrip.copyWith(
+            id: 'trip-special-upd',
+            notes: 'Actualizado atómico',
+          ),
+          participants: sampleParticipants.take(2).toList(),
+          actorMemberId: '   ',
+        );
+
+        expect(calledFn, 'update_trip_with_participants');
+        expect(calledParams, isNotNull);
+        expect(calledParams!['p_trip_id'], 'trip-special-upd');
+        expect(calledParams!['p_group_id'], groupId);
+        expect(calledParams!['p_trip_date'], '2026-12-11');
+        expect(calledParams!['p_mode'], 'custom');
+        expect(calledParams!['p_distance_km'], 18.0);
+        expect(calledParams!['p_notes'], 'Actualizado atómico');
+        expect(calledParams!['p_actor_member_id'], isNull);
+        expect(calledParams!['p_activity_summary'], isNull);
+        expect(calledParams!['p_participants'], [
+          {'member_id': driverId, 'leg': 'both', 'share_amount': 0.78},
+          {'member_id': anaId, 'leg': 'both', 'share_amount': 0.78},
+        ]);
+        expect(saved.id, 'trip-special-upd');
+        expect(saved.participants, hasLength(2));
+        expect(saved.participants.first.tripId, 'trip-special-upd');
+
+        await expectLater(
+          () => ds.updateTrip(
+            trip: sampleSpecialTrip.copyWith(id: ''),
+            participants: const [],
+            actorMemberId: driverId,
+          ),
+          throwsArgumentError,
+        );
       },
     );
   });

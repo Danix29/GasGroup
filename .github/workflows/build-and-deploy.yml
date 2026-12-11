@@ -33,11 +33,19 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Install dependencies
         run: flutter pub get
 
       - name: Run static analysis
         run: flutter analyze
+
+      - name: Run Edge Function parser tests
+        run: node --test supabase/functions/fuel-prices/parser_test.ts
 
       - name: Run test suite
         run: flutter test

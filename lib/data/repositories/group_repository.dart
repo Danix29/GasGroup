@@ -18,6 +18,7 @@ abstract class GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   });
 
   Future<GroupConfig?> findGroupByInviteCode(String inviteCode);
@@ -80,26 +81,51 @@ class SupabaseGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) async {
     await _ensureAnonymousSession();
+
+    final normalizedGroupId =
+        (groupId != null && groupId.trim().isNotEmpty) ? groupId.trim() : null;
+    final membersPayload = <Map<String, dynamic>>[
+      {
+        'name': driverName.trim(),
+        'role': MemberRole.driver.dbValue,
+        'color_hex': driverColorHex,
+        'avatar_icon': driverAvatarIcon,
+        'is_active': true,
+      },
+      for (final friend in initialFriends)
+        {
+          'name': friend.name.trim(),
+          'role': MemberRole.passenger.dbValue,
+          'color_hex': friend.colorHex,
+          'avatar_icon': friend.avatarIcon,
+          'is_active': true,
+        },
+    ];
 
     Map<String, dynamic>? groupRow;
     const maxAttempts = 5;
     for (var attempt = 0; attempt < maxAttempts; attempt++) {
       final inviteCode = _generateInviteCode();
       try {
-        groupRow = await _client
-            .from('groups')
-            .insert({
-              'invite_code': inviteCode,
-              'name': name.trim(),
-              'base_distance_km': baseDistanceKm,
-              'consumption_l_per_100km': consumptionLPer100Km,
-              'fuel_type': fuelType.dbValue,
-              'driver_pin_hash': driverPinHash,
-            })
-            .select()
-            .single();
+        final response = await _client.rpc<dynamic>(
+          'create_group_with_members',
+          params: {
+            'p_invite_code': inviteCode,
+            'p_name': name.trim(),
+            'p_base_distance_km': baseDistanceKm,
+            'p_consumption_l_per_100km': consumptionLPer100Km,
+            'p_fuel_type': fuelType.dbValue,
+            'p_driver_pin_hash': driverPinHash,
+            'p_members': membersPayload,
+            'p_group_id': ?normalizedGroupId,
+          },
+        );
+        groupRow = response is List
+            ? Map<String, dynamic>.from(response.first as Map)
+            : Map<String, dynamic>.from(response as Map);
         break;
       } on PostgrestException catch (error) {
         if (error.code == '23505' && attempt < maxAttempts - 1) {
@@ -109,30 +135,7 @@ class SupabaseGroupRepository implements GroupRepository {
       }
     }
 
-    final group = GroupConfig.fromJson(groupRow!);
-
-    final memberRows = <Map<String, dynamic>>[
-      {
-        'group_id': group.id,
-        'name': driverName.trim(),
-        'role': MemberRole.driver.dbValue,
-        'color_hex': driverColorHex,
-        'avatar_icon': driverAvatarIcon,
-        'is_active': true,
-      },
-      for (final friend in initialFriends)
-        {
-          'group_id': group.id,
-          'name': friend.name.trim(),
-          'role': MemberRole.passenger.dbValue,
-          'color_hex': friend.colorHex,
-          'avatar_icon': friend.avatarIcon,
-          'is_active': true,
-        },
-    ];
-
-    await _client.from('members').insert(memberRows);
-    return group;
+    return GroupConfig.fromJson(groupRow!);
   }
 
   @override

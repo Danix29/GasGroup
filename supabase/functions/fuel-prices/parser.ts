@@ -47,6 +47,7 @@ export interface NormalizedFuelPayload {
 export interface NormalizeOptions {
   fetchedAt?: string;
   cached?: boolean;
+  includeStationId?: string;
 }
 
 export function isFuelTypeKey(value: string): value is FuelTypeKey {
@@ -91,15 +92,30 @@ export function parseSpanishDecimal(value: string | undefined): number | null {
  * Filters raw MITECO stations by target municipalities (accent/case-insensitive),
  * drops stations without a valid positive price for `fuelType`, sorts ascending
  * by price, and computes 3-decimal municipality averages.
+ *
+ * When `includeStationId` is provided (either via `options.includeStationId` or
+ * directly as the 4th/5th parameter), a valid-priced station matching that ID
+ * is always included in `stations` even if its municipality is outside
+ * `municipalities`, without affecting `municipalityAverages`.
  */
 export function normalizeMitecoStations(
   rawStations: MitecoRawStation[],
   municipalities: string[],
   fuelType: FuelTypeKey,
-  options?: NormalizeOptions,
+  optionsOrIncludeStationId?: NormalizeOptions | string,
+  includeStationIdArg?: string,
 ): NormalizedFuelPayload {
+  const options: NormalizeOptions | undefined =
+    typeof optionsOrIncludeStationId === 'string'
+      ? { includeStationId: optionsOrIncludeStationId }
+      : optionsOrIncludeStationId;
   const fetchedAt = options?.fetchedAt ?? new Date().toISOString();
   const cached = options?.cached ?? false;
+  const includeStationId = (
+    includeStationIdArg ??
+    options?.includeStationId ??
+    ''
+  ).trim();
   const priceField = FUEL_FIELD_MAP[fuelType];
 
   const includeAllMunicipalities = municipalities.some((m) => {
@@ -129,7 +145,7 @@ export function normalizeMitecoStations(
       }
     }
 
-    if (targetKeys.length === 0) {
+    if (targetKeys.length === 0 && !includeStationId) {
       return {
         fetchedAt,
         cached,
@@ -142,34 +158,41 @@ export function normalizeMitecoStations(
   const stations: FuelStationDto[] = [];
 
   for (const raw of rawStations) {
-    const rawMunicipality = (raw.Municipio ?? '').replace(/\s+/g, ' ').trim();
-    if (!rawMunicipality) continue;
+    const stationId = String(raw.IDEESS ?? '').trim();
+    if (!stationId) continue;
 
-    const normKey = normalizeText(rawMunicipality);
-    if (!includeAllMunicipalities && !displayLabels.has(normKey)) continue;
+    const rawMunicipality = (raw.Municipio ?? '').replace(/\s+/g, ' ').trim();
+    const normKey = rawMunicipality ? normalizeText(rawMunicipality) : '';
+    const isIncludedByMunicipality =
+      includeAllMunicipalities ||
+      (normKey.length > 0 && displayLabels.has(normKey));
+    const isForcedInclude =
+      includeStationId.length > 0 && stationId === includeStationId;
+
+    if (!isIncludedByMunicipality && !isForcedInclude) continue;
+    if (isIncludedByMunicipality && !rawMunicipality) continue;
 
     const price = parseSpanishDecimal(raw[priceField]);
     if (price === null) continue;
 
-    const stationId = String(raw.IDEESS ?? '').trim();
-    if (!stationId) continue;
-
-    const rawUpper = rawMunicipality.toUpperCase();
-    if (!displayLabels.has(normKey)) {
-      targetKeys.push(normKey);
-      displayLabels.set(normKey, rawUpper);
-      accumulators.set(normKey, { sumMilli: 0, count: 0 });
-    } else {
-      // Upgrade display key if MITECO provides diacritics while caller omitted them.
-      const currentLabel = displayLabels.get(normKey)!;
-      if (currentLabel === normKey && rawUpper !== normKey) {
+    if (isIncludedByMunicipality) {
+      const rawUpper = rawMunicipality.toUpperCase();
+      if (!displayLabels.has(normKey)) {
+        targetKeys.push(normKey);
         displayLabels.set(normKey, rawUpper);
+        accumulators.set(normKey, { sumMilli: 0, count: 0 });
+      } else {
+        // Upgrade display key if MITECO provides diacritics while caller omitted them.
+        const currentLabel = displayLabels.get(normKey)!;
+        if (currentLabel === normKey && rawUpper !== normKey) {
+          displayLabels.set(normKey, rawUpper);
+        }
       }
-    }
 
-    const acc = accumulators.get(normKey)!;
-    acc.sumMilli += Math.round(price * 1000);
-    acc.count += 1;
+      const acc = accumulators.get(normKey)!;
+      acc.sumMilli += Math.round(price * 1000);
+      acc.count += 1;
+    }
 
     stations.push({
       stationId,

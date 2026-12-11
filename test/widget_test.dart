@@ -50,6 +50,7 @@ class _SmokeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) =>
       throw UnimplementedError();
 

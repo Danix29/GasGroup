@@ -27,6 +27,7 @@ class _FakeGroupRepository implements GroupRepository {
   final Map<String, StreamController<List<Member>>> _memberControllers = {};
 
   int createGroupCallCount = 0;
+  int updateGroupConfigCallCount = 0;
   String? lastSearchedInviteCode;
   int _groupSeq = 0;
   int _memberSeq = 0;
@@ -57,12 +58,14 @@ class _FakeGroupRepository implements GroupRepository {
     required List<({String name, String colorHex, String avatarIcon})>
         initialFriends,
     String? driverPinHash,
+    String? groupId,
   }) async {
     createGroupCallCount++;
     _groupSeq++;
-    final groupId = 'group-$_groupSeq';
+    final resolvedGroupId =
+        (groupId != null && groupId.isNotEmpty) ? groupId : 'group-$_groupSeq';
     final group = GroupConfig(
-      id: groupId,
+      id: resolvedGroupId,
       inviteCode: 'GAS-90$_groupSeq',
       name: name,
       baseDistanceKm: baseDistanceKm,
@@ -70,12 +73,12 @@ class _FakeGroupRepository implements GroupRepository {
       fuelType: fuelType,
       driverPinHash: driverPinHash,
     );
-    groups[groupId] = group;
+    groups[resolvedGroupId] = group;
 
     final createdMembers = <Member>[
       Member(
         id: 'member-${++_memberSeq}',
-        groupId: groupId,
+        groupId: resolvedGroupId,
         name: driverName,
         role: MemberRole.driver,
         colorHex: driverColorHex,
@@ -84,16 +87,17 @@ class _FakeGroupRepository implements GroupRepository {
       for (final friend in initialFriends)
         Member(
           id: 'member-${++_memberSeq}',
-          groupId: groupId,
+          groupId: resolvedGroupId,
           name: friend.name,
           role: MemberRole.passenger,
           colorHex: friend.colorHex,
           avatarIcon: friend.avatarIcon,
         ),
     ];
-    membersByGroup[groupId] = createdMembers;
-    _groupControllers[groupId]?.add(group);
-    _memberControllers[groupId]?.add(List<Member>.unmodifiable(createdMembers));
+    membersByGroup[resolvedGroupId] = createdMembers;
+    _groupControllers[resolvedGroupId]?.add(group);
+    _memberControllers[resolvedGroupId]
+        ?.add(List<Member>.unmodifiable(createdMembers));
     return group;
   }
 
@@ -144,6 +148,7 @@ class _FakeGroupRepository implements GroupRepository {
 
   @override
   Future<void> updateGroupConfig(GroupConfig config) async {
+    updateGroupConfigCallCount++;
     groups[config.id] = config;
     _groupControllers[config.id]?.add(config);
   }
@@ -401,6 +406,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(groupRepo.createGroupCallCount, 1);
+        expect(groupRepo.updateGroupConfigCallCount, 0);
         final createdGroup = groupRepo.groups.values.single;
         expect(createdGroup.name, 'GasGroup UAH');
         expect(createdGroup.baseDistanceKm, 24.0);

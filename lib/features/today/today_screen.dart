@@ -39,11 +39,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   void _syncDraftIfNeeded({
     required DateTime selectedDate,
     required List<Member> activeMembers,
+    required bool hasMembersLoaded,
     required bool hasTripsLoaded,
     required Trip? existingStandardTrip,
   }) {
     final dateChanged = _syncedDate != selectedDate;
-    final membersArrived = !_syncedHasMembers && activeMembers.isNotEmpty;
+    final membersArrived = !_syncedHasMembers &&
+        (activeMembers.isNotEmpty ||
+            (existingStandardTrip != null && hasMembersLoaded));
     final tripsArrived = !_syncedHasTripsLoaded && hasTripsLoaded;
     final remoteTripChanged = existingStandardTrip != _syncedExistingTrip;
 
@@ -55,7 +58,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     }
 
     _syncedDate = selectedDate;
-    _syncedHasMembers = activeMembers.isNotEmpty;
+    _syncedHasMembers = activeMembers.isNotEmpty ||
+        (existingStandardTrip != null && hasMembersLoaded);
     _syncedHasTripsLoaded = hasTripsLoaded;
     _syncedExistingTrip = existingStandardTrip;
 
@@ -66,7 +70,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
     final activeIds = activeMembers.map((m) => m.id).toSet();
     if (existingStandardTrip != null) {
-      _applyExistingStandardTrip(existingStandardTrip, activeIds);
+      _applyExistingStandardTrip(existingStandardTrip);
     } else if (dateChanged || membersArrived || remoteTripChanged) {
       _mode = TripMode.roundTrip;
       _splitByLeg = false;
@@ -75,12 +79,11 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     }
   }
 
-  void _applyExistingStandardTrip(Trip trip, Set<String> activeIds) {
+  void _applyExistingStandardTrip(Trip trip) {
     final outboundIds = <String>{};
     final returnIds = <String>{};
 
     for (final p in trip.participants) {
-      if (activeIds.isNotEmpty && !activeIds.contains(p.memberId)) continue;
       switch (p.leg) {
         case TripLeg.both:
           outboundIds.add(p.memberId);
@@ -214,7 +217,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    if (group == null && (groupAsync.isLoading || membersAsync.isLoading)) {
+    if (group == null && groupAsync.isLoading) {
       return const Scaffold(
         body: SafeArea(
           child: Center(child: CircularProgressIndicator()),
@@ -225,15 +228,15 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     if (group == null) {
       return Scaffold(
         body: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                'No se pudo cargar el grupo activo.',
-                style: theme.textTheme.bodyLarge,
-                textAlign: TextAlign.center,
-              ),
-            ),
+          child: GroupLoadErrorCard(
+            onRetry: () {
+              ref.invalidate(currentGroupProvider);
+              if (membersAsync.hasError) {
+                ref.invalidate(groupMembersProvider);
+              }
+            },
+            onBackToStart: () =>
+                ref.read(sessionProvider.notifier).clearSession(),
           ),
         ),
       );
@@ -241,7 +244,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
     final activeMembers =
         members.where((m) => m.isActive).toList(growable: false);
-    final activeIds = activeMembers.map((m) => m.id).toSet();
+    final hasTripsError = tripsAsync.hasError && !tripsAsync.hasValue;
     final monthTrips = tripsAsync.value ?? const <Trip>[];
 
     Trip? existingStandardTrip;
@@ -258,9 +261,22 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     _syncDraftIfNeeded(
       selectedDate: selectedDate,
       activeMembers: activeMembers,
+      hasMembersLoaded: membersAsync.hasValue,
       hasTripsLoaded: tripsAsync.hasValue,
       existingStandardTrip: existingStandardTrip,
     );
+
+    final existingParticipantIds = existingStandardTrip == null
+        ? const <String>{}
+        : existingStandardTrip.participants.map((p) => p.memberId).toSet();
+    final selectableMembers = existingStandardTrip == null
+        ? activeMembers
+        : members
+            .where(
+              (m) => m.isActive || existingParticipantIds.contains(m.id),
+            )
+            .toList(growable: false);
+    final selectableIds = selectableMembers.map((m) => m.id).toSet();
 
     final isMonthClosed = closedMonths.contains(selectedYearMonth);
     final liveQuote = resolveFuelQuote(
@@ -287,16 +303,19 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         '';
     final membersById = {for (final m in members) m.id: m};
 
-    final orderedOutboundIds = activeMembers
+    final orderedOutboundIds = selectableMembers
         .where(
           (m) =>
-              _outboundSelectedIds.contains(m.id) && activeIds.contains(m.id),
+              _outboundSelectedIds.contains(m.id) &&
+              selectableIds.contains(m.id),
         )
         .map((m) => m.id)
         .toList(growable: false);
-    final orderedReturnIds = activeMembers
+    final orderedReturnIds = selectableMembers
         .where(
-          (m) => _returnSelectedIds.contains(m.id) && activeIds.contains(m.id),
+          (m) =>
+              _returnSelectedIds.contains(m.id) &&
+              selectableIds.contains(m.id),
         )
         .map((m) => m.id)
         .toList(growable: false);
@@ -372,280 +391,292 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
               _ClosedMonthBanner(yearMonth: selectedYearMonth),
             ],
             const SizedBox(height: 14),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              Icon(
-                                existingStandardTrip != null
-                                    ? Icons.check_circle_rounded
-                                    : Icons.directions_car_rounded,
-                                size: 20,
-                                color: existingStandardTrip != null
-                                    ? ext.paidColor
-                                    : colorScheme.primary,
-                              ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  existingStandardTrip != null
-                                      ? 'Viaje estándar (guardado)'
-                                      : 'Viaje estándar',
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colorScheme.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: ext.subtleBorderColor),
-                          ),
-                          child: Text(
-                            '${effectiveCardDistance.toStringAsFixed(1)} km',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    SegmentedButton<TripMode>(
-                      showSelectedIcon: false,
-                      style: SegmentedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                      ),
-                      segments: const [
-                        ButtonSegment<TripMode>(
-                          value: TripMode.roundTrip,
-                          label: Text(
-                            'Ida y vuelta',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        ButtonSegment<TripMode>(
-                          value: TripMode.outbound,
-                          label: Text(
-                            'Solo ida',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        ButtonSegment<TripMode>(
-                          value: TripMode.returnOnly,
-                          label: Text(
-                            'Solo vuelta',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                      selected: {_mode},
-                      onSelectionChanged: isMonthClosed || _isSaving
-                          ? null
-                          : (selection) => _onTripModeChanged(selection.first),
-                    ),
-                    const SizedBox(height: 14),
-                    if (activeMembers.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 12),
-                        child: Text(
-                          'No hay miembros activos en este grupo.',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      )
-                    else ...[
-                      AnimatedSize(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        alignment: Alignment.topCenter,
-                        child: _mode == TripMode.roundTrip && _splitByLeg
-                            ? Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _LegSectionHeader(
-                                    label: 'Ida',
-                                    count: orderedOutboundIds.length,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  MemberChipSelector(
-                                    members: activeMembers,
-                                    selectedIds: _outboundSelectedIds,
-                                    enabled: !isMonthClosed && !_isSaving,
-                                    onToggle: (id) => _toggleLegSelection(
-                                      isOutbound: true,
-                                      memberId: id,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  _LegSectionHeader(
-                                    label: 'Vuelta',
-                                    count: orderedReturnIds.length,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  MemberChipSelector(
-                                    members: activeMembers,
-                                    selectedIds: _returnSelectedIds,
-                                    enabled: !isMonthClosed && !_isSaving,
-                                    onToggle: (id) => _toggleLegSelection(
-                                      isOutbound: false,
-                                      memberId: id,
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : MemberChipSelector(
-                                members: activeMembers,
-                                selectedIds: _mode == TripMode.returnOnly
-                                    ? _returnSelectedIds
-                                    : _outboundSelectedIds,
-                                enabled: !isMonthClosed && !_isSaving,
-                                onToggle: _toggleSingleSelection,
-                              ),
-                      ),
-                      if (_mode == TripMode.roundTrip) ...[
-                        const SizedBox(height: 10),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: isMonthClosed || _isSaving
-                              ? null
-                              : () => _toggleSplitByLeg(!_splitByLeg),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 6,
-                            ),
+            if (hasTripsError)
+              TripsLoadErrorBanner(
+                message:
+                    'No se pudieron cargar los viajes del mes. Reintenta para ver o editar el día.',
+                onRetry: () =>
+                    ref.invalidate(monthTripsProvider(selectedYearMonth)),
+              )
+            else ...[
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
                             child: Row(
                               children: [
                                 Icon(
-                                  Icons.alt_route_rounded,
-                                  size: 18,
-                                  color: colorScheme.primary,
+                                  existingStandardTrip != null
+                                      ? Icons.check_circle_rounded
+                                      : Icons.directions_car_rounded,
+                                  size: 20,
+                                  color: existingStandardTrip != null
+                                      ? ext.paidColor
+                                      : colorScheme.primary,
                                 ),
                                 const SizedBox(width: 8),
-                                Expanded(
+                                Flexible(
                                   child: Text(
-                                    'Separar ida y vuelta por persona',
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.w600,
+                                    existingStandardTrip != null
+                                        ? 'Viaje estándar (guardado)'
+                                        : 'Viaje estándar',
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w800,
                                     ),
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                ),
-                                Switch(
-                                  value: _splitByLeg,
-                                  onChanged: isMonthClosed || _isSaving
-                                      ? null
-                                      : _toggleSplitByLeg,
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: ext.subtleBorderColor),
+                            ),
+                            child: Text(
+                              '${effectiveCardDistance.toStringAsFixed(1)} km',
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      SegmentedButton<TripMode>(
+                        showSelectedIcon: false,
+                        style: SegmentedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        segments: const [
+                          ButtonSegment<TripMode>(
+                            value: TripMode.roundTrip,
+                            label: Text(
+                              'Ida y vuelta',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          ButtonSegment<TripMode>(
+                            value: TripMode.outbound,
+                            label: Text(
+                              'Solo ida',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          ButtonSegment<TripMode>(
+                            value: TripMode.returnOnly,
+                            label: Text(
+                              'Solo vuelta',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                        selected: {_mode},
+                        onSelectionChanged: isMonthClosed || _isSaving
+                            ? null
+                            : (selection) =>
+                                _onTripModeChanged(selection.first),
+                      ),
+                      const SizedBox(height: 14),
+                      if (selectableMembers.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Text(
+                            'No hay miembros activos en este grupo.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      else ...[
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: _mode == TripMode.roundTrip && _splitByLeg
+                              ? Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _LegSectionHeader(
+                                      label: 'Ida',
+                                      count: orderedOutboundIds.length,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    MemberChipSelector(
+                                      members: selectableMembers,
+                                      selectedIds: _outboundSelectedIds,
+                                      enabled: !isMonthClosed && !_isSaving,
+                                      onToggle: (id) => _toggleLegSelection(
+                                        isOutbound: true,
+                                        memberId: id,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    _LegSectionHeader(
+                                      label: 'Vuelta',
+                                      count: orderedReturnIds.length,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    MemberChipSelector(
+                                      members: selectableMembers,
+                                      selectedIds: _returnSelectedIds,
+                                      enabled: !isMonthClosed && !_isSaving,
+                                      onToggle: (id) => _toggleLegSelection(
+                                        isOutbound: false,
+                                        memberId: id,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : MemberChipSelector(
+                                  members: selectableMembers,
+                                  selectedIds: _mode == TripMode.returnOnly
+                                      ? _returnSelectedIds
+                                      : _outboundSelectedIds,
+                                  enabled: !isMonthClosed && !_isSaving,
+                                  onToggle: _toggleSingleSelection,
+                                ),
+                        ),
+                        if (_mode == TripMode.roundTrip) ...[
+                          const SizedBox(height: 10),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: isMonthClosed || _isSaving
+                                ? null
+                                : () => _toggleSplitByLeg(!_splitByLeg),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 6,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.alt_route_rounded,
+                                    size: 18,
+                                    color: colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Separar ida y vuelta por persona',
+                                      style:
+                                          theme.textTheme.bodyMedium?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Switch(
+                                    value: _splitByLeg,
+                                    onChanged: isMonthClosed || _isSaving
+                                        ? null
+                                        : _toggleSplitByLeg,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                      const SizedBox(height: 12),
+                      TripCostPreviewBanner(
+                        calculation: calculation,
+                        membersById: membersById,
+                        driverId: driverId,
+                        subtitle: useFrozenTripPrice
+                            ? 'Precio guardado: ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
+                            : '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',
+                      ),
+                      if (showUseLivePriceButton) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: () => setState(() {
+                              _quickFuelPriceOverride = null;
+                              _useLivePriceOverride = true;
+                            }),
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: Text(
+                              'Usar precio actual (${CurrencyFormat.pricePerLiter(liveQuote.pricePerL)})',
+                            ),
+                          ),
                         ),
                       ],
-                    ],
-                    const SizedBox(height: 12),
-                    TripCostPreviewBanner(
-                      calculation: calculation,
-                      membersById: membersById,
-                      driverId: driverId,
-                      subtitle: useFrozenTripPrice
-                          ? 'Precio guardado: ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
-                          : '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',
-                    ),
-                    if (showUseLivePriceButton) ...[
-                      const SizedBox(height: 6),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () => setState(() {
-                            _quickFuelPriceOverride = null;
-                            _useLivePriceOverride = true;
-                          }),
-                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 50,
+                        child: FilledButton.icon(
+                          onPressed: (!isMonthClosed &&
+                                  calculation.isValid &&
+                                  !_isSaving &&
+                                  selectableMembers.isNotEmpty)
+                              ? () => _saveStandardTrip(
+                                    group: group,
+                                    selectedDate: selectedDate,
+                                    calculation: calculation,
+                                    effectiveFuelPrice: effectiveFuelPrice,
+                                    effectiveFuelSourceLabel:
+                                        effectiveFuelSourceLabel,
+                                    existingStandardTrip: existingStandardTrip,
+                                    activeMember: activeMember,
+                                  )
+                              : null,
+                          icon: _isSaving
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.2,
+                                  ),
+                                )
+                              : Icon(
+                                  existingStandardTrip != null
+                                      ? Icons.update_rounded
+                                      : Icons.check_rounded,
+                                ),
                           label: Text(
-                            'Usar precio actual (${CurrencyFormat.pricePerLiter(liveQuote.pricePerL)})',
+                            existingStandardTrip != null
+                                ? 'Actualizar viaje'
+                                : 'Guardar viaje',
                           ),
                         ),
                       ),
                     ],
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      height: 50,
-                      child: FilledButton.icon(
-                        onPressed: (!isMonthClosed &&
-                                calculation.isValid &&
-                                !_isSaving &&
-                                activeMembers.isNotEmpty)
-                            ? () => _saveStandardTrip(
-                                  group: group,
-                                  selectedDate: selectedDate,
-                                  calculation: calculation,
-                                  effectiveFuelPrice: effectiveFuelPrice,
-                                  effectiveFuelSourceLabel:
-                                      effectiveFuelSourceLabel,
-                                  existingStandardTrip: existingStandardTrip,
-                                  activeMember: activeMember,
-                                )
-                            : null,
-                        icon: _isSaving
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                ),
-                              )
-                            : Icon(
-                                existingStandardTrip != null
-                                    ? Icons.update_rounded
-                                    : Icons.check_rounded,
-                              ),
-                        label: Text(
-                          existingStandardTrip != null
-                              ? 'Actualizar viaje'
-                              : 'Guardar viaje',
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 14),
-            _SpecialTripsSection(
-              date: selectedDate,
-              specialTrips: specialTripsOnDate,
-              isMonthClosed: isMonthClosed,
-              onAdd: () => showSpecialTripSheet(context, date: selectedDate),
-              onEdit: (trip) => showSpecialTripSheet(
-                context,
+              const SizedBox(height: 14),
+              _SpecialTripsSection(
                 date: selectedDate,
-                existingTrip: trip,
+                specialTrips: specialTripsOnDate,
+                isMonthClosed: isMonthClosed,
+                onAdd: () => showSpecialTripSheet(context, date: selectedDate),
+                onEdit: (trip) => showSpecialTripSheet(
+                  context,
+                  date: selectedDate,
+                  existingTrip: trip,
+                ),
               ),
-            ),
+            ],
             const SizedBox(height: 14),
             MonthlyGlanceCard(yearMonth: selectedYearMonth),
             ],

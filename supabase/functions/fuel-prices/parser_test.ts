@@ -237,4 +237,62 @@ describe('normalizeMitecoStations', () => {
     assert.equal(allResult.stations[0].stationId, '10001');
     assert.equal(allResult.municipalityAverages.MADRID, 1.399);
   });
+
+  it('includes out-of-corridor includeStationId sorted by price without polluting corridor municipalityAverages', () => {
+    const stationsWithCoslada: MitecoRawStation[] = [
+      ...sampleStations,
+      {
+        IDEESS: '10002',
+        Rótulo: 'SHELL COSLADA',
+        Dirección: 'AVDA CONSTITUCION, 99',
+        Municipio: 'COSLADA',
+        Horario: 'L-D: 24H',
+        'Precio Gasolina 95 E5': '1,510',
+      },
+    ];
+
+    const madridIncluded = normalizeMitecoStations(
+      stationsWithCoslada,
+      ['TORREJÓN DE ARDOZ', 'ALCALÁ DE HENARES'],
+      'gasolina95',
+      { includeStationId: '10001' },
+    );
+
+    assert.deepEqual(
+      madridIncluded.stations.map((s) => ({
+        stationId: s.stationId,
+        municipality: s.municipality,
+        price: s.price,
+      })),
+      [
+        { stationId: '10001', municipality: 'MADRID', price: 1.399 },
+        { stationId: '15161', municipality: 'Torrejón de Ardoz', price: 1.489 },
+        { stationId: '28002', municipality: 'Alcalá de Henares', price: 1.501 },
+        { stationId: '28001', municipality: 'ALCALÁ DE HENARES', price: 1.502 },
+        { stationId: '15900', municipality: 'TORREJÓN DE ARDOZ', price: 1.519 },
+      ],
+    );
+    assert.deepEqual(madridIncluded.municipalityAverages, {
+      'TORREJÓN DE ARDOZ': 1.504,
+      'ALCALÁ DE HENARES': 1.502,
+    });
+    assert.equal(madridIncluded.municipalityAverages.MADRID, undefined);
+
+    // Also supports passing includeStationId directly as 4th string argument.
+    const cosladaIncluded = normalizeMitecoStations(
+      stationsWithCoslada,
+      ['TORREJÓN DE ARDOZ', 'ALCALÁ DE HENARES'],
+      'gasolina95',
+      '10002',
+    );
+    assert.deepEqual(
+      cosladaIncluded.stations.map((s) => s.stationId),
+      ['15161', '28002', '28001', '10002', '15900'],
+    );
+    assert.deepEqual(cosladaIncluded.municipalityAverages, {
+      'TORREJÓN DE ARDOZ': 1.504,
+      'ALCALÁ DE HENARES': 1.502,
+    });
+    assert.equal(cosladaIncluded.municipalityAverages.COSLADA, undefined);
+  });
 });

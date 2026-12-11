@@ -101,6 +101,7 @@ void main() {
           prefsStore.cachedFuelFetchedAt,
           DateTime.parse('2026-12-11T10:30:00.000Z'),
         );
+        expect(prefsStore.cachedFuelTypeKey, 'gasolina95');
 
         final captured = verify(
           () => client.get(
@@ -398,6 +399,50 @@ void main() {
         expect(corridorFallback.stations, hasLength(2));
         expect(corridorFallback.stations.first.price, 1.455);
         expect(prefsStore.cachedFuelPayloadJson, corridorCachedJson);
+      },
+    );
+
+    test(
+      'rejects cached gasolina95 payload when requesting gasoleoA offline',
+      () async {
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        final g95Payload = buildSamplePayload(
+          fetchedAt: '2026-12-11T10:30:00.000Z',
+          price1: 1.489,
+          price2: 1.529,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response(g95Payload, 200));
+
+        await service.fetchMadridStations(fuelType: FuelType.gasolina95);
+        expect(prefsStore.cachedFuelTypeKey, 'gasolina95');
+
+        // Go offline and request gasoleoA -> must NOT return gasolina95 cache.
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenThrow(http.ClientException('Network unreachable'));
+
+        await expectLater(
+          () => service.fetchMadridStations(fuelType: FuelType.gasoleoA),
+          throwsA(isA<FuelPriceUnavailableException>()),
+        );
+
+        // Requesting gasolina95 offline still succeeds from matching cache.
+        final matchingFallback = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+        );
+        expect(matchingFallback.isFromCache, isTrue);
+        expect(matchingFallback.stations.first.price, 1.489);
       },
     );
   });

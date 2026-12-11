@@ -149,8 +149,8 @@ final routerProvider = Provider<GoRouter>((ref) {
   );
 
   ref.onDispose(() {
-    coordinator.dispose();
     router.dispose();
+    coordinator.dispose();
   });
 
   return router;
