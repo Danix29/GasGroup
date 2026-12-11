@@ -1,122 +1,217 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'app/app.dart';
+import 'app/providers.dart';
+import 'core/theme/local_prefs_store.dart';
+import 'core/theme/theme_engine.dart';
+import 'core/theme/theme_models.dart';
+
+const String _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
+const String _supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+
+  if (_supabaseUrl.isEmpty || _supabaseAnonKey.isEmpty) {
+    runApp(
+      MissingSupabaseConfigApp(
+        hasUrl: _supabaseUrl.isNotEmpty,
+        hasAnonKey: _supabaseAnonKey.isNotEmpty,
+      ),
+    );
+    return;
+  }
+
+  await Supabase.initialize(
+    url: _supabaseUrl,
+    publishableKey: _supabaseAnonKey,
+  );
+
+  runApp(
+    ProviderScope(
+      overrides: [
+        localPrefsStoreProvider.overrideWithValue(LocalPrefsStore(prefs)),
+      ],
+      child: const GasGroupApp(),
+    ),
+  );
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+/// Developer-friendly Spanish setup screen shown when Supabase `--dart-define`
+/// keys are omitted at compile/launch time.
+class MissingSupabaseConfigApp extends StatelessWidget {
+  const MissingSupabaseConfigApp({
+    super.key,
+    this.hasUrl = false,
+    this.hasAnonKey = false,
+  });
 
-  // This widget is the root of your application.
+  final bool hasUrl;
+  final bool hasAnonKey;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
+      title: 'GasGroup · Configuración',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeEngine.buildTheme(
+        colorTheme: AppColorTheme.minimal,
+        displayMode: AppDisplayMode.light,
+        platformBrightness: Brightness.light,
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      darkTheme: ThemeEngine.buildTheme(
+        colorTheme: AppColorTheme.minimal,
+        displayMode: AppDisplayMode.dark,
+        platformBrightness: Brightness.dark,
+      ),
+      themeMode: ThemeMode.system,
+      home: _MissingSupabaseConfigScreen(
+        hasUrl: hasUrl,
+        hasAnonKey: hasAnonKey,
+      ),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+class _MissingSupabaseConfigScreen extends StatelessWidget {
+  const _MissingSupabaseConfigScreen({
+    required this.hasUrl,
+    required this.hasAnonKey,
+  });
 
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
-    });
-  }
+  final bool hasUrl;
+  final bool hasAnonKey;
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+      body: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      CircleAvatar(
+                        radius: 28,
+                        backgroundColor: colorScheme.errorContainer,
+                        child: Icon(
+                          Icons.settings_input_component_rounded,
+                          size: 28,
+                          color: colorScheme.onErrorContainer,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Falta la configuración de Supabase',
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Para arrancar GasGroup en desarrollo o compilación, '
+                        'pasa las variables de entorno de tu proyecto Supabase mediante '
+                        '`--dart-define`.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 16),
+                      _EnvStatusRow(
+                        name: 'SUPABASE_URL',
+                        isConfigured: hasUrl,
+                      ),
+                      const SizedBox(height: 8),
+                      _EnvStatusRow(
+                        name: 'SUPABASE_ANON_KEY',
+                        isConfigured: hasAnonKey,
+                      ),
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const SelectableText(
+                          'flutter run '
+                          '--dart-define=SUPABASE_URL=https://tu-proyecto.supabase.co '
+                          '--dart-define=SUPABASE_ANON_KEY=tu-clave-anon',
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ],
+          ),
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
+    );
+  }
+}
+
+class _EnvStatusRow extends StatelessWidget {
+  const _EnvStatusRow({
+    required this.name,
+    required this.isConfigured,
+  });
+
+  final String name;
+  final bool isConfigured;
+
+  @override
+  Widget build(BuildContext context) {
+    final ext = GasGroupThemeExtension.of(context);
+    final statusColor = isConfigured ? ext.paidColor : ext.fuelUpColor;
+    final statusText = isConfigured ? 'Configurada' : 'Pendiente';
+
+    return Row(
+      children: [
+        Icon(
+          isConfigured ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+          size: 18,
+          color: statusColor,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            name,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Text(
+          statusText,
+          style: TextStyle(
+            color: statusColor,
+            fontWeight: FontWeight.w600,
+            fontSize: 12,
+          ),
+        ),
+      ],
     );
   }
 }
