@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/theme_models.dart';
 import '../features/calendar/calendar_screen.dart';
+import '../features/charts/charts_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/today/today_screen.dart';
 import 'providers.dart';
@@ -129,11 +130,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: AppRoutes.charts,
-                builder: (context, state) => const _TabPlaceholderScreen(
-                  title: 'Gráficas y Balance',
-                  subtitle: 'Evolución de gasolina, ahorro y liquidaciones.',
-                  icon: Icons.bar_chart_rounded,
-                ),
+                builder: (context, state) => const ChartsScreen(),
               ),
             ],
           ),
