@@ -67,8 +67,8 @@ class TripParticipant {
 
   Map<String, dynamic> toJson() {
     return {
-      'id': id,
-      'trip_id': tripId,
+      if (id.isNotEmpty) 'id': id,
+      if (tripId.isNotEmpty) 'trip_id': tripId,
       'member_id': memberId,
       'leg': leg.dbValue,
       'share_amount': shareAmount,

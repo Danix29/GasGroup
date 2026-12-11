@@ -372,5 +372,36 @@ void main() {
       expect(trip.participants.first.shareAmount, equals(1.1614));
       expect(Trip.fromJson(trip.toJson()), equals(trip));
     });
+
+    test('TripParticipant.toJson omits empty id/trip_id and includes non-empty values', () {
+      const unsaved = TripParticipant(
+        memberId: 'friend-ana',
+        leg: TripLeg.outbound,
+        shareAmount: 0.2925,
+      );
+
+      final unsavedJson = unsaved.toJson();
+      expect(unsavedJson.containsKey('id'), isFalse);
+      expect(unsavedJson.containsKey('trip_id'), isFalse);
+      expect(unsavedJson, {
+        'member_id': 'friend-ana',
+        'leg': 'outbound',
+        'share_amount': 0.2925,
+      });
+      expect(TripParticipant.fromJson(unsavedJson), equals(unsaved));
+
+      const persisted = TripParticipant(
+        id: 'tp-uuid-1',
+        tripId: 'trip-uuid-1',
+        memberId: 'friend-ana',
+        leg: TripLeg.both,
+        shareAmount: 0.5850,
+      );
+
+      final persistedJson = persisted.toJson();
+      expect(persistedJson['id'], equals('tp-uuid-1'));
+      expect(persistedJson['trip_id'], equals('trip-uuid-1'));
+      expect(TripParticipant.fromJson(persistedJson), equals(persisted));
+    });
   });
 }
