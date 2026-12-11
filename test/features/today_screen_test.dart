@@ -1,0 +1,1188 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gasgroup/app/providers.dart';
+import 'package:gasgroup/core/theme/local_prefs_store.dart';
+import 'package:gasgroup/core/theme/theme_engine.dart';
+import 'package:gasgroup/core/theme/theme_models.dart';
+import 'package:gasgroup/data/repositories/group_repository.dart';
+import 'package:gasgroup/data/repositories/settlement_repository.dart';
+import 'package:gasgroup/data/repositories/trip_repository.dart';
+import 'package:gasgroup/data/services/fuel_price_service.dart';
+import 'package:gasgroup/domain/models/fuel_models.dart';
+import 'package:gasgroup/domain/models/group_models.dart';
+import 'package:gasgroup/domain/models/settlement_models.dart';
+import 'package:gasgroup/domain/models/trip_models.dart';
+import 'package:gasgroup/features/today/fuel_banner.dart';
+import 'package:gasgroup/features/today/monthly_glance_card.dart';
+import 'package:gasgroup/features/today/special_trip_sheet.dart';
+import 'package:gasgroup/features/today/today_screen.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeGroupRepository implements GroupRepository {
+  _FakeGroupRepository({
+    required this.group,
+    required this.members,
+  });
+
+  GroupConfig group;
+  List<Member> members;
+  final _groupController = StreamController<GroupConfig?>.broadcast();
+  final _membersController = StreamController<List<Member>>.broadcast();
+
+  void dispose() {
+    _groupController.close();
+    _membersController.close();
+  }
+
+  @override
+  Stream<GroupConfig?> watchGroup(String groupId) {
+    Future<void>.microtask(() {
+      if (!_groupController.isClosed) {
+        _groupController.add(group.id == groupId ? group : null);
+      }
+    });
+    return _groupController.stream;
+  }
+
+  @override
+  Stream<List<Member>> watchMembers(String groupId) {
+    Future<void>.microtask(() {
+      if (!_membersController.isClosed) {
+        _membersController.add(
+          group.id == groupId ? List<Member>.unmodifiable(members) : const [],
+        );
+      }
+    });
+    return _membersController.stream;
+  }
+
+  @override
+  Future<GroupConfig?> getGroupById(String groupId) async =>
+      group.id == groupId ? group : null;
+
+  @override
+  Future<GroupConfig?> findGroupByInviteCode(String inviteCode) async => null;
+
+  @override
+  Future<GroupConfig> createGroup({
+    required String name,
+    required double baseDistanceKm,
+    required double consumptionLPer100Km,
+    required FuelType fuelType,
+    required String driverName,
+    required String driverColorHex,
+    required String driverAvatarIcon,
+    required List<({String name, String colorHex, String avatarIcon})>
+        initialFriends,
+    String? driverPinHash,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> updateGroupConfig(GroupConfig config) async {
+    group = config;
+    if (!_groupController.isClosed) {
+      _groupController.add(group);
+    }
+  }
+
+  @override
+  Future<Member> addMember({
+    required String groupId,
+    required String name,
+    required String colorHex,
+    required String avatarIcon,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> updateMember(Member member) => throw UnimplementedError();
+
+  @override
+  Future<void> setMemberArchived(String memberId, {required bool archived}) =>
+      throw UnimplementedError();
+}
+
+class _FakeTripRepository implements TripRepository {
+  _FakeTripRepository({
+    List<Trip> initialTrips = const [],
+    Set<String> closedMonths = const {},
+  })  : _trips = List<Trip>.from(initialTrips),
+        _closedMonths = Set<String>.from(closedMonths);
+
+  final List<Trip> _trips;
+  final Set<String> _closedMonths;
+  final Map<String, StreamController<List<Trip>>> _monthControllers = {};
+  final List<Trip> upsertedStandardTrips = [];
+  final List<Trip> createdSpecialTrips = [];
+  final List<Trip> updatedTrips = [];
+  int _seq = 100;
+
+  void dispose() {
+    for (final c in _monthControllers.values) {
+      c.close();
+    }
+  }
+
+  List<Trip> _tripsForMonth(String yearMonth) {
+    return _trips
+        .where((t) => t.yearMonth == yearMonth)
+        .toList(growable: false);
+  }
+
+  void _emitMonth(String yearMonth) {
+    final controller = _monthControllers[yearMonth];
+    if (controller != null && !controller.isClosed) {
+      controller.add(_tripsForMonth(yearMonth));
+    }
+  }
+
+  @override
+  Stream<List<Trip>> watchMonthTrips(String groupId, String yearMonth) {
+    final controller = _monthControllers.putIfAbsent(
+      yearMonth,
+      () => StreamController<List<Trip>>.broadcast(),
+    );
+    Future<void>.microtask(() {
+      if (!controller.isClosed) {
+        controller.add(_tripsForMonth(yearMonth));
+      }
+    });
+    return controller.stream;
+  }
+
+  @override
+  Stream<List<Trip>> watchAllTrips(String groupId) =>
+      Stream.value(List<Trip>.unmodifiable(_trips));
+
+  @override
+  Future<Trip> upsertStandardTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) async {
+    if (_closedMonths.contains(trip.yearMonth)) {
+      throw MonthClosedException(trip.yearMonth);
+    }
+
+    final existingIdx = _trips.indexWhere(
+      (t) =>
+          !t.isSpecial &&
+          t.tripDate.year == trip.tripDate.year &&
+          t.tripDate.month == trip.tripDate.month &&
+          t.tripDate.day == trip.tripDate.day,
+    );
+
+    final id = existingIdx >= 0
+        ? _trips[existingIdx].id
+        : (trip.id.isNotEmpty ? trip.id : 'trip-${++_seq}');
+
+    final saved = trip.copyWith(
+      id: id,
+      isSpecial: false,
+      participants: participants
+          .map((p) => p.copyWith(tripId: id))
+          .toList(growable: false),
+      updatedAt: DateTime.utc(2026, 12, 11, 14, 0),
+    );
+
+    if (existingIdx >= 0) {
+      _trips[existingIdx] = saved;
+    } else {
+      _trips.add(saved);
+    }
+    upsertedStandardTrips.add(saved);
+    _emitMonth(saved.yearMonth);
+    return saved;
+  }
+
+  @override
+  Future<Trip> createSpecialTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) async {
+    if (_closedMonths.contains(trip.yearMonth)) {
+      throw MonthClosedException(trip.yearMonth);
+    }
+
+    final id = 'special-${++_seq}';
+    final saved = trip.copyWith(
+      id: id,
+      isSpecial: true,
+      participants: participants
+          .map((p) => p.copyWith(tripId: id))
+          .toList(growable: false),
+      updatedAt: DateTime.utc(2026, 12, 11, 15, 0),
+    );
+    _trips.add(saved);
+    createdSpecialTrips.add(saved);
+    _emitMonth(saved.yearMonth);
+    return saved;
+  }
+
+  @override
+  Future<Trip> updateTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) async {
+    if (_closedMonths.contains(trip.yearMonth)) {
+      throw MonthClosedException(trip.yearMonth);
+    }
+
+    final idx = _trips.indexWhere((t) => t.id == trip.id);
+    final saved = trip.copyWith(
+      participants: participants
+          .map((p) => p.copyWith(tripId: trip.id))
+          .toList(growable: false),
+      updatedAt: DateTime.utc(2026, 12, 11, 16, 0),
+    );
+    if (idx >= 0) {
+      _trips[idx] = saved;
+    } else {
+      _trips.add(saved);
+    }
+    updatedTrips.add(saved);
+    _emitMonth(saved.yearMonth);
+    return saved;
+  }
+
+  @override
+  Future<void> deleteTrip({
+    required String groupId,
+    required String tripId,
+    required String yearMonth,
+    required String actorMemberId,
+    required String actorName,
+    required String tripSummary,
+  }) async {
+    if (_closedMonths.contains(yearMonth)) {
+      throw MonthClosedException(yearMonth);
+    }
+    _trips.removeWhere((t) => t.id == tripId);
+    _emitMonth(yearMonth);
+  }
+
+  @override
+  Stream<List<ActivityLogEntry>> watchActivityLogs(
+    String groupId, {
+    int limit = 50,
+  }) =>
+      Stream.value(const <ActivityLogEntry>[]);
+}
+
+class _FakeSettlementRepository implements SettlementRepository {
+  _FakeSettlementRepository({
+    this.closedMonths = const {},
+    this.settlements = const [],
+    this.fuelHistory = const [],
+  });
+
+  final Set<String> closedMonths;
+  final List<MonthlySettlement> settlements;
+  final List<FuelPriceSnapshot> fuelHistory;
+
+  @override
+  Stream<Set<String>> watchClosedMonths(String groupId) =>
+      Stream.value(closedMonths);
+
+  @override
+  Stream<List<MonthlySettlement>> watchSettlements(
+    String groupId,
+    String yearMonth,
+  ) =>
+      Stream.value(
+        settlements
+            .where((s) => s.yearMonth == yearMonth)
+            .toList(growable: false),
+      );
+
+  @override
+  Future<List<FuelPriceSnapshot>> fetchFuelHistory({
+    required String stationId,
+    required FuelType fuelType,
+    int limitDays = 90,
+  }) async =>
+      fuelHistory;
+
+  @override
+  Future<void> setMemberPaid({
+    required String groupId,
+    required String yearMonth,
+    required String memberId,
+    required bool isPaid,
+    required double paidAmount,
+  }) async {}
+
+  @override
+  Future<void> setMonthClosed({
+    required String groupId,
+    required String yearMonth,
+    required bool closed,
+    required String driverId,
+  }) async {}
+}
+
+class _FakeFuelPriceService implements FuelPriceService {
+  _FakeFuelPriceService({
+    this.result,
+    this.error,
+  });
+
+  final FuelFetchResult? result;
+  final Object? error;
+
+  @override
+  Future<FuelFetchResult> fetchMadridStations({
+    required FuelType fuelType,
+    List<String> municipalities = const [
+      'TORREJÓN DE ARDOZ',
+      'ALCALÁ DE HENARES',
+    ],
+    String? selectedStationId,
+  }) async {
+    if (error != null) throw error!;
+    return result ??
+        FuelFetchResult(
+          stations: const [
+            FuelStation(
+              stationId: '1001',
+              name: 'Plenoil Torrejón',
+              address: 'Av. Constitución 12',
+              municipality: 'TORREJÓN DE ARDOZ',
+              price: 1.500,
+              schedule: '24H',
+            ),
+          ],
+          municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.500},
+          isFromCache: false,
+          fetchedAt: DateTime.utc(2026, 12, 11, 10, 0),
+        );
+  }
+}
+
+void main() {
+  const groupId = 'group-1';
+  const driverId = 'm-carlos';
+  const anaId = 'm-ana';
+  const hugoId = 'm-hugo';
+  const leoId = 'm-leo';
+  const archivedId = 'm-marta';
+
+  final targetDate = DateTime(2026, 12, 11);
+
+  const sampleGroup = GroupConfig(
+    id: groupId,
+    inviteCode: 'GAS-429',
+    name: 'GasGroup UAH',
+    baseDistanceKm: 24.0,
+    consumptionLPer100Km: 6.5,
+    fuelType: FuelType.gasolina95,
+    stationId: '1001',
+    stationName: 'Plenoil Torrejón',
+  );
+
+  final sampleMembers = <Member>[
+    const Member(
+      id: driverId,
+      groupId: groupId,
+      name: 'Carlos',
+      role: MemberRole.driver,
+      colorHex: '#2563EB',
+      avatarIcon: 'directions_car',
+      isActive: true,
+    ),
+    const Member(
+      id: anaId,
+      groupId: groupId,
+      name: 'Ana',
+      role: MemberRole.passenger,
+      colorHex: '#10B981',
+      avatarIcon: 'face',
+      isActive: true,
+    ),
+    const Member(
+      id: hugoId,
+      groupId: groupId,
+      name: 'Hugo',
+      role: MemberRole.passenger,
+      colorHex: '#F59E0B',
+      avatarIcon: 'school',
+      isActive: true,
+    ),
+    const Member(
+      id: leoId,
+      groupId: groupId,
+      name: 'Leo',
+      role: MemberRole.passenger,
+      colorHex: '#EC4899',
+      avatarIcon: 'bolt',
+      isActive: true,
+    ),
+    Member(
+      id: archivedId,
+      groupId: groupId,
+      name: 'Marta Archivada',
+      role: MemberRole.passenger,
+      colorHex: '#8B5CF6',
+      avatarIcon: 'person',
+      isActive: false,
+      archivedAt: DateTime.utc(2026, 11, 15),
+    ),
+  ];
+
+  Future<Widget> buildTodayTestApp({
+    required _FakeGroupRepository groupRepo,
+    required _FakeTripRepository tripRepo,
+    required _FakeSettlementRepository settlementRepo,
+    required _FakeFuelPriceService fuelService,
+    String activeMemberId = driverId,
+    ActiveViewRole? viewRoleOverride,
+    DateTime? selectedDate,
+    AppDisplayMode displayMode = AppDisplayMode.light,
+  }) async {
+    SharedPreferences.setMockInitialValues({
+      'gasgroup.active_group_id': groupRepo.group.id,
+      'gasgroup.active_member_id': activeMemberId,
+      if (viewRoleOverride != null)
+        'gasgroup.active_view_role_override': viewRoleOverride.key,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final store = LocalPrefsStore(prefs);
+
+    return ProviderScope(
+      key: UniqueKey(),
+      overrides: [
+        localPrefsStoreProvider.overrideWithValue(store),
+        groupRepositoryProvider.overrideWithValue(groupRepo),
+        tripRepositoryProvider.overrideWithValue(tripRepo),
+        settlementRepositoryProvider.overrideWithValue(settlementRepo),
+        fuelPriceServiceProvider.overrideWithValue(fuelService),
+      ],
+      child: _InitialDateBootstrapper(
+        initialDate: selectedDate ?? targetDate,
+        child: MaterialApp(
+          theme: ThemeEngine.buildTheme(
+            colorTheme: AppColorTheme.minimal,
+            displayMode: displayMode,
+            platformBrightness: Brightness.light,
+          ),
+          home: const Scaffold(body: TodayScreen()),
+        ),
+      ),
+    );
+  }
+
+  group('TodayScreen & Components', () {
+    testWidgets(
+      'displays live fuel pill (€/L + station name + cached badge) and still allows saving when liveFuelProvider errors',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        final settlementRepo = _FakeSettlementRepository(
+          fuelHistory: [
+            FuelPriceSnapshot(
+              stationId: '1001',
+              fuelType: FuelType.gasolina95,
+              price: 1.520,
+              recordedDate: DateTime(2026, 12, 10),
+            ),
+          ],
+        );
+        final cachedFuelService = _FakeFuelPriceService(
+          result: FuelFetchResult(
+            stations: const [
+              FuelStation(
+                stationId: '1001',
+                name: 'Plenoil Torrejón',
+                address: 'Av. Constitución 12',
+                municipality: 'TORREJÓN DE ARDOZ',
+                price: 1.489,
+                schedule: '24H',
+              ),
+            ],
+            municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.489},
+            isFromCache: true,
+            fetchedAt: DateTime.utc(2026, 12, 11, 9, 0),
+          ),
+        );
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: settlementRepo,
+            fuelService: cachedFuelService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(FuelBanner), findsOneWidget);
+        expect(find.text('Plenoil Torrejón'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(FuelBanner),
+            matching: find.text('1,489 €/L'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Caché'), findsOneWidget);
+        expect(find.textContaining('↓'), findsOneWidget);
+
+        // Now simulate a fuel API failure with zero cache and verify saving still works.
+        final errorGroupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final errorTripRepo = _FakeTripRepository();
+        final failingFuelService = _FakeFuelPriceService(
+          error: const FuelPriceUnavailableException(),
+        );
+        addTearDown(() {
+          errorGroupRepo.dispose();
+          errorTripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: errorGroupRepo,
+            tripRepo: errorTripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: failingFuelService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap FuelBanner to enter a quick one-off price for this trip.
+        await tester.tap(find.byType(FuelBanner));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextFormField).first, '1.50');
+        await tester.tap(find.text('Aplicar'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byType(FuelBanner),
+            matching: find.text('1,500 €/L'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(FuelBanner),
+            matching: find.text('Manual'),
+          ),
+          findsOneWidget,
+        );
+
+        final saveBtn = find.text('Guardar viaje');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(errorTripRepo.upsertedStandardTrips, hasLength(1));
+        expect(errorTripRepo.upsertedStandardTrips.single.fuelPricePerL, 1.50);
+        expect(errorTripRepo.upsertedStandardTrips.single.totalCost, 2.34);
+      },
+    );
+
+    testWidgets(
+      'renders only active members in selectable chips and hides archived members',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Carlos'), findsWidgets);
+        expect(find.text('Ana'), findsWidgets);
+        expect(find.text('Hugo'), findsWidgets);
+        expect(find.text('Leo'), findsWidgets);
+        expect(find.text('Marta Archivada'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'preloads existing standard trip on selectedDate and shows "Actualizar viaje"',
+      (tester) async {
+        final existingTrip = Trip(
+          id: 'trip-existing',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: false,
+          mode: TripMode.outbound,
+          distanceKm: 12.0,
+          fuelPricePerL: 1.450,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 1.131,
+          participants: const [
+            TripParticipant(
+              id: 'tp-1',
+              tripId: 'trip-existing',
+              memberId: driverId,
+              leg: TripLeg.outbound,
+              shareAmount: 0.5655,
+            ),
+            TripParticipant(
+              id: 'tp-2',
+              tripId: 'trip-existing',
+              memberId: anaId,
+              leg: TripLeg.outbound,
+              shareAmount: 0.5655,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingTrip]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Viaje estándar (guardado)'), findsOneWidget);
+        expect(find.text('Actualizar viaje'), findsOneWidget);
+        expect(find.text('Guardar viaje'), findsNothing);
+        expect(find.textContaining('1,13 €'), findsWidgets);
+
+        final updateBtn = find.text('Actualizar viaje');
+        await tester.ensureVisible(updateBtn);
+        await tester.tap(updateBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final updated = tripRepo.upsertedStandardTrips.single;
+        expect(updated.mode, TripMode.outbound);
+        expect(updated.fuelPricePerL, 1.450);
+        expect(
+          updated.participants.map((p) => p.memberId).toList(),
+          [driverId, anaId],
+        );
+      },
+    );
+
+    testWidgets(
+      'toggling "Separar ida y vuelta por persona" reveals Ida/Vuelta rows and updates live cost preview via TripCostCalculator',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Initially symmetric round trip with 4 people at 1.500 €/L -> 2.34 € total, 0.59 € / person.
+        expect(find.textContaining('2,34 €'), findsWidgets);
+        expect(find.text('Ida'), findsNothing);
+        expect(find.text('Vuelta'), findsNothing);
+
+        final splitToggle = find.text('Separar ida y vuelta por persona');
+        await tester.ensureVisible(splitToggle);
+        await tester.tap(splitToggle);
+        await tester.pumpAndSettle();
+
+        // Two distinct rows: Ida and Vuelta appear.
+        expect(find.text('Ida'), findsOneWidget);
+        expect(find.text('Vuelta'), findsOneWidget);
+
+        // Deselect Leo from Vuelta (the second Leo chip).
+        final leoChips = find.text('Leo');
+        expect(leoChips, findsNWidgets(2));
+        await tester.ensureVisible(leoChips.last);
+        await tester.tap(leoChips.last);
+        await tester.pumpAndSettle();
+
+        // Asymmetric shares: Carlos/Ana/Hugo = 0.6825 (0,68 €), Leo = 0.2925 (0,29 €).
+        expect(find.textContaining('0,68 €'), findsWidgets);
+        expect(find.textContaining('0,29 €'), findsOneWidget);
+
+        final saveBtn = find.text('Guardar viaje');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        final saved = tripRepo.upsertedStandardTrips.single;
+        final leoParticipant =
+            saved.participants.firstWhere((p) => p.memberId == leoId);
+        expect(leoParticipant.leg, TripLeg.outbound);
+        expect(leoParticipant.shareAmount, 0.2925);
+      },
+    );
+
+    testWidgets(
+      'tapping "+ Especial" opens SpecialTripSheet and saves an isSpecial == true trip',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('+ Especial'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SpecialTripSheet), findsOneWidget);
+        expect(find.text('Por kilómetros'), findsOneWidget);
+        expect(find.text('Coste fijo (€)'), findsOneWidget);
+
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Concepto o nota (opcional)'),
+          'Examen tarde',
+        );
+
+        await tester.tap(find.text('Coste fijo (€)'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Importe total (€)'),
+          '8.00',
+        );
+        await tester.pumpAndSettle();
+
+        final saveSpecialBtn = find.text('Guardar viaje especial');
+        await tester.ensureVisible(saveSpecialBtn);
+        await tester.tap(saveSpecialBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SpecialTripSheet), findsNothing);
+        expect(tripRepo.createdSpecialTrips, hasLength(1));
+        final savedSpecial = tripRepo.createdSpecialTrips.single;
+        expect(savedSpecial.isSpecial, isTrue);
+        expect(savedSpecial.mode, TripMode.custom);
+        expect(savedSpecial.notes, 'Examen tarde');
+        expect(savedSpecial.totalCost, 8.0);
+        expect(find.text('Viajes especiales hoy (1)'), findsOneWidget);
+        expect(find.text('Examen tarde'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'MonthlyGlanceCard shows "Te deben" in driver role and "Tu acumulado" in passenger role',
+      (tester) async {
+        final existingTrip = Trip(
+          id: 'trip-dec',
+          groupId: groupId,
+          tripDate: targetDate,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 2.34,
+          participants: const [
+            TripParticipant(
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+            TripParticipant(
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingTrip]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        // 1) Driver perspective
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: driverId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MonthlyGlanceCard), findsOneWidget);
+        expect(find.text('Vista Conductor'), findsOneWidget);
+        expect(find.text('Resumen de Diciembre'), findsOneWidget);
+        expect(find.textContaining('Te deben'), findsOneWidget);
+        expect(find.textContaining('1,17 €'), findsWidgets);
+
+        // 2) Passenger perspective (Ana)
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: anaId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Vista Pasajero'), findsOneWidget);
+        expect(find.text('Tu acumulado en Diciembre'), findsOneWidget);
+        expect(find.text('Pendiente'), findsOneWidget);
+        expect(find.textContaining('1,17 €'), findsWidgets);
+      },
+    );
+
+    testWidgets(
+      'closed month disables save CTA and displays "Mes cerrado"',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(closedMonths: {'2026-12'});
+        final settlementRepo =
+            _FakeSettlementRepository(closedMonths: {'2026-12'});
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: settlementRepo,
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Mes cerrado'), findsOneWidget);
+
+        final saveFinder = find.widgetWithText(FilledButton, 'Guardar viaje');
+        expect(saveFinder, findsOneWidget);
+        final saveButton = tester.widget<FilledButton>(saveFinder);
+        expect(saveButton.onPressed, isNull);
+        expect(tripRepo.upsertedStandardTrips, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'MonthlyGlanceCard shows Pagado and Ajuste +X,XX € pills for settled passenger',
+      (tester) async {
+        final existingTrip = Trip(
+          id: 'trip-dec',
+          groupId: groupId,
+          tripDate: targetDate,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 2.34,
+          participants: const [
+            TripParticipant(
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+            TripParticipant(
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingTrip]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        // Exact paid
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(
+              settlements: const [
+                MonthlySettlement(
+                  id: 's-1',
+                  groupId: groupId,
+                  yearMonth: '2026-12',
+                  memberId: anaId,
+                  isPaid: true,
+                  paidAmount: 1.17,
+                ),
+              ],
+            ),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: anaId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Pagado'), findsOneWidget);
+        expect(find.textContaining('Ahorro vs ir solo: 1,17 €'), findsOneWidget);
+
+        // Post-payment positive adjustment (+0,67 €)
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(
+              settlements: const [
+                MonthlySettlement(
+                  id: 's-1',
+                  groupId: groupId,
+                  yearMonth: '2026-12',
+                  memberId: anaId,
+                  isPaid: true,
+                  paidAmount: 0.50,
+                ),
+              ],
+            ),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: anaId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Ajuste +0,67 €'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'handles solo driver preview, empty asymmetric leg validation, and date stepper across days',
+      (tester) async {
+        final dec10Trip = Trip(
+          id: 'trip-dec10',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 10),
+          mode: TripMode.returnOnly,
+          distanceKm: 12.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 1.17,
+          participants: const [
+            TripParticipant(
+              memberId: driverId,
+              leg: TripLeg.returnOnly,
+              shareAmount: 1.17,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [dec10Trip]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Deselect Ana, Hugo, Leo -> Solo driver
+        await tester.tap(find.text('Ana').first);
+        await tester.tap(find.text('Hugo').first);
+        await tester.tap(find.text('Leo').first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Solo conductor · 0,00 € a amigos'), findsOneWidget);
+
+        // Toggle asymmetric split and deselect Carlos from Vuelta -> validation error
+        final splitToggle = find.text('Separar ida y vuelta por persona');
+        await tester.ensureVisible(splitToggle);
+        await tester.tap(splitToggle);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('Carlos').last);
+        await tester.tap(find.text('Carlos').last);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Selecciona al menos una persona'),
+          findsOneWidget,
+        );
+        final saveBtn = tester.widget<FilledButton>(
+          find.widgetWithText(FilledButton, 'Guardar viaje'),
+        );
+        expect(saveBtn.onPressed, isNull);
+
+        // Step to previous day (Dec 10) where a trip exists
+        await tester.ensureVisible(find.byTooltip('Día anterior'));
+        await tester.tap(find.byTooltip('Día anterior'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Viaje estándar (guardado)'), findsOneWidget);
+        expect(find.text('Actualizar viaje'), findsOneWidget);
+        expect(find.text('Solo conductor · 0,00 € a amigos'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'editing an existing special trip updates it and renders cleanly on 360px AMOLED mobile viewport',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final existingSpecial = Trip(
+          id: 'special-1',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: true,
+          mode: TripMode.custom,
+          distanceKm: 15.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 1.4625,
+          notes: 'Tutoría',
+          participants: const [
+            TripParticipant(
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 0.7313,
+            ),
+            TripParticipant(
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 0.7313,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingSpecial]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+            displayMode: AppDisplayMode.amoled,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Viajes especiales hoy (1)'), findsOneWidget);
+        final specialCard = find.text('Tutoría');
+        await tester.ensureVisible(specialCard);
+        await tester.tap(specialCard);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SpecialTripSheet), findsOneWidget);
+        expect(find.text('Editar viaje especial'), findsOneWidget);
+
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Concepto o nota (opcional)'),
+          'Tutoría ampliada',
+        );
+        await tester.ensureVisible(find.text('Actualizar viaje especial'));
+        await tester.tap(find.text('Actualizar viaje especial'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.updatedTrips, hasLength(1));
+        expect(tripRepo.updatedTrips.single.notes, 'Tutoría ampliada');
+        expect(find.text('Tutoría ampliada'), findsOneWidget);
+      },
+    );
+  });
+}
+
+class _InitialDateBootstrapper extends ConsumerStatefulWidget {
+  const _InitialDateBootstrapper({
+    required this.initialDate,
+    required this.child,
+  });
+
+  final DateTime initialDate;
+  final Widget child;
+
+  @override
+  ConsumerState<_InitialDateBootstrapper> createState() =>
+      _InitialDateBootstrapperState();
+}
+
+class _InitialDateBootstrapperState
+    extends ConsumerState<_InitialDateBootstrapper> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(selectedTodayDateProvider.notifier).setDate(widget.initialDate);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}

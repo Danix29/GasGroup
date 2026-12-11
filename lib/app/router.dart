@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/theme_models.dart';
 import '../features/onboarding/onboarding_screen.dart';
+import '../features/today/today_screen.dart';
 import 'providers.dart';
 
 /// Canonical route paths used across the GasGroup shell and onboarding flow.
@@ -111,11 +112,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: AppRoutes.today,
-                builder: (context, state) => const _TabPlaceholderScreen(
-                  title: 'Hoy · Modo Rápido',
-                  subtitle: 'Registro diario de viajes y reparto rápido.',
-                  icon: Icons.directions_car_rounded,
-                ),
+                builder: (context, state) => const TodayScreen(),
               ),
             ],
           ),

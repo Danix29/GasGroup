@@ -5,9 +5,15 @@ import 'package:gasgroup/app/providers.dart';
 import 'package:gasgroup/core/theme/local_prefs_store.dart';
 import 'package:gasgroup/core/theme/theme_models.dart';
 import 'package:gasgroup/data/repositories/group_repository.dart';
+import 'package:gasgroup/data/repositories/settlement_repository.dart';
+import 'package:gasgroup/data/repositories/trip_repository.dart';
+import 'package:gasgroup/data/services/fuel_price_service.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
+import 'package:gasgroup/domain/models/settlement_models.dart';
+import 'package:gasgroup/domain/models/trip_models.dart';
 import 'package:gasgroup/features/onboarding/onboarding_screen.dart';
+import 'package:gasgroup/features/today/today_screen.dart';
 import 'package:gasgroup/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -75,6 +81,127 @@ class _SmokeGroupRepository implements GroupRepository {
       Stream.value(group?.id == groupId ? members : const <Member>[]);
 }
 
+class _SmokeTripRepository implements TripRepository {
+  @override
+  Future<Trip> createSpecialTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> deleteTrip({
+    required String groupId,
+    required String tripId,
+    required String yearMonth,
+    required String actorMemberId,
+    required String actorName,
+    required String tripSummary,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<Trip> updateTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<Trip> upsertStandardTrip({
+    required Trip trip,
+    required List<TripParticipant> participants,
+    required String actorMemberId,
+    required String actorName,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Stream<List<ActivityLogEntry>> watchActivityLogs(
+    String groupId, {
+    int limit = 50,
+  }) =>
+      Stream.value(const <ActivityLogEntry>[]);
+
+  @override
+  Stream<List<Trip>> watchAllTrips(String groupId) =>
+      Stream.value(const <Trip>[]);
+
+  @override
+  Stream<List<Trip>> watchMonthTrips(String groupId, String yearMonth) =>
+      Stream.value(const <Trip>[]);
+}
+
+class _SmokeSettlementRepository implements SettlementRepository {
+  @override
+  Future<List<FuelPriceSnapshot>> fetchFuelHistory({
+    required String stationId,
+    required FuelType fuelType,
+    int limitDays = 90,
+  }) async =>
+      const <FuelPriceSnapshot>[];
+
+  @override
+  Future<void> setMemberPaid({
+    required String groupId,
+    required String yearMonth,
+    required String memberId,
+    required bool isPaid,
+    required double paidAmount,
+  }) async {}
+
+  @override
+  Future<void> setMonthClosed({
+    required String groupId,
+    required String yearMonth,
+    required bool closed,
+    required String driverId,
+  }) async {}
+
+  @override
+  Stream<Set<String>> watchClosedMonths(String groupId) =>
+      Stream.value(const <String>{});
+
+  @override
+  Stream<List<MonthlySettlement>> watchSettlements(
+    String groupId,
+    String yearMonth,
+  ) =>
+      Stream.value(const <MonthlySettlement>[]);
+}
+
+class _SmokeFuelPriceService implements FuelPriceService {
+  @override
+  Future<FuelFetchResult> fetchMadridStations({
+    required FuelType fuelType,
+    List<String> municipalities = const [
+      'TORREJÓN DE ARDOZ',
+      'ALCALÁ DE HENARES',
+    ],
+    String? selectedStationId,
+  }) async {
+    return FuelFetchResult(
+      stations: const [
+        FuelStation(
+          stationId: '1001',
+          name: 'Plenoil Torrejón',
+          address: 'Av. Constitución 12',
+          municipality: 'TORREJÓN DE ARDOZ',
+          price: 1.489,
+          schedule: '24H',
+        ),
+      ],
+      municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.489},
+      isFromCache: false,
+      fetchedAt: DateTime.utc(2026, 12, 11, 10, 0),
+    );
+  }
+}
+
 void main() {
   testWidgets(
     'GasGroupApp boots to OnboardingScreen when no session is stored',
@@ -135,6 +262,10 @@ void main() {
             groupRepositoryProvider.overrideWithValue(
               _SmokeGroupRepository(group: group, members: members),
             ),
+            tripRepositoryProvider.overrideWithValue(_SmokeTripRepository()),
+            settlementRepositoryProvider
+                .overrideWithValue(_SmokeSettlementRepository()),
+            fuelPriceServiceProvider.overrideWithValue(_SmokeFuelPriceService()),
           ],
           child: const GasGroupApp(),
         ),
@@ -142,7 +273,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.text('Hoy · Modo Rápido'), findsOneWidget);
+      expect(find.byType(TodayScreen), findsOneWidget);
+      expect(find.text('GasGroup UAH'), findsOneWidget);
 
       final themeContext = tester.element(find.byType(NavigationBar));
       final theme = Theme.of(themeContext);

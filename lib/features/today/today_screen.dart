@@ -1,0 +1,1140 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/providers.dart';
+import '../../core/theme/theme_models.dart';
+import '../../core/utils/currency_format.dart';
+import '../../data/repositories/trip_repository.dart';
+import '../../domain/models/group_models.dart';
+import '../../domain/models/trip_models.dart';
+import '../../domain/services/trip_cost_calculator.dart';
+import 'fuel_banner.dart';
+import 'monthly_glance_card.dart';
+import 'special_trip_sheet.dart';
+import 'today_shared_widgets.dart';
+
+/// "Hoy" tab screen: quick-tap daily standard trip logging, asymmetric leg
+/// splitting, live fuel banner, ad-hoc special trips, and monthly summary card.
+class TodayScreen extends ConsumerStatefulWidget {
+  const TodayScreen({super.key});
+
+  @override
+  ConsumerState<TodayScreen> createState() => _TodayScreenState();
+}
+
+class _TodayScreenState extends ConsumerState<TodayScreen> {
+  DateTime? _syncedDate;
+  bool _syncedHasMembers = false;
+  bool _syncedHasTripsLoaded = false;
+  Trip? _syncedExistingTrip;
+
+  TripMode _mode = TripMode.roundTrip;
+  bool _splitByLeg = false;
+  Set<String> _outboundSelectedIds = <String>{};
+  Set<String> _returnSelectedIds = <String>{};
+  double? _quickFuelPriceOverride;
+  bool _isSaving = false;
+
+  void _syncDraftIfNeeded({
+    required DateTime selectedDate,
+    required List<Member> activeMembers,
+    required bool hasTripsLoaded,
+    required Trip? existingStandardTrip,
+  }) {
+    final dateChanged = _syncedDate != selectedDate;
+    final membersArrived = !_syncedHasMembers && activeMembers.isNotEmpty;
+    final tripsArrived = !_syncedHasTripsLoaded && hasTripsLoaded;
+    final remoteTripChanged = existingStandardTrip != _syncedExistingTrip;
+
+    if (!dateChanged &&
+        !membersArrived &&
+        !tripsArrived &&
+        !remoteTripChanged) {
+      return;
+    }
+
+    _syncedDate = selectedDate;
+    _syncedHasMembers = activeMembers.isNotEmpty;
+    _syncedHasTripsLoaded = hasTripsLoaded;
+    _syncedExistingTrip = existingStandardTrip;
+
+    if (dateChanged || remoteTripChanged) {
+      _quickFuelPriceOverride = null;
+    }
+
+    final activeIds = activeMembers.map((m) => m.id).toSet();
+    if (existingStandardTrip != null) {
+      _applyExistingStandardTrip(existingStandardTrip, activeIds);
+    } else if (dateChanged || membersArrived || remoteTripChanged) {
+      _mode = TripMode.roundTrip;
+      _splitByLeg = false;
+      _outboundSelectedIds = Set<String>.from(activeIds);
+      _returnSelectedIds = Set<String>.from(activeIds);
+    }
+  }
+
+  void _applyExistingStandardTrip(Trip trip, Set<String> activeIds) {
+    final outboundIds = <String>{};
+    final returnIds = <String>{};
+
+    for (final p in trip.participants) {
+      if (activeIds.isNotEmpty && !activeIds.contains(p.memberId)) continue;
+      switch (p.leg) {
+        case TripLeg.both:
+          outboundIds.add(p.memberId);
+          returnIds.add(p.memberId);
+        case TripLeg.outbound:
+          outboundIds.add(p.memberId);
+        case TripLeg.returnOnly:
+          returnIds.add(p.memberId);
+      }
+    }
+
+    switch (trip.mode) {
+      case TripMode.roundTrip:
+        _mode = TripMode.roundTrip;
+        final hasAsymmetricLegs =
+            trip.participants.any((p) => p.leg != TripLeg.both) ||
+                !_setsEqual(outboundIds, returnIds);
+        _splitByLeg = hasAsymmetricLegs;
+        _outboundSelectedIds = outboundIds;
+        _returnSelectedIds = returnIds;
+      case TripMode.outbound:
+        _mode = TripMode.outbound;
+        _splitByLeg = false;
+        _outboundSelectedIds = outboundIds;
+        _returnSelectedIds = Set<String>.from(outboundIds);
+      case TripMode.returnOnly:
+        _mode = TripMode.returnOnly;
+        _splitByLeg = false;
+        _returnSelectedIds = returnIds;
+        _outboundSelectedIds = Set<String>.from(returnIds);
+      case TripMode.custom:
+        _mode = TripMode.roundTrip;
+        _splitByLeg = false;
+        final unionIds = outboundIds.union(returnIds);
+        _outboundSelectedIds = unionIds;
+        _returnSelectedIds = Set<String>.from(unionIds);
+    }
+  }
+
+  bool _setsEqual(Set<String> a, Set<String> b) {
+    return a.length == b.length && a.containsAll(b);
+  }
+
+  void _toggleSingleSelection(String memberId) {
+    setState(() {
+      final targetSet = _mode == TripMode.returnOnly
+          ? _returnSelectedIds
+          : _outboundSelectedIds;
+      if (targetSet.contains(memberId)) {
+        targetSet.remove(memberId);
+      } else {
+        targetSet.add(memberId);
+      }
+      if (!_splitByLeg) {
+        _outboundSelectedIds = Set<String>.from(targetSet);
+        _returnSelectedIds = Set<String>.from(targetSet);
+      }
+    });
+  }
+
+  void _toggleLegSelection({
+    required bool isOutbound,
+    required String memberId,
+  }) {
+    setState(() {
+      final targetSet =
+          isOutbound ? _outboundSelectedIds : _returnSelectedIds;
+      if (targetSet.contains(memberId)) {
+        targetSet.remove(memberId);
+      } else {
+        targetSet.add(memberId);
+      }
+    });
+  }
+
+  void _toggleSplitByLeg(bool value) {
+    setState(() {
+      _splitByLeg = value;
+      if (!value) {
+        final merged = _outboundSelectedIds.union(_returnSelectedIds);
+        _outboundSelectedIds = Set<String>.from(merged);
+        _returnSelectedIds = Set<String>.from(merged);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final groupAsync = ref.watch(currentGroupProvider);
+    final membersAsync = ref.watch(groupMembersProvider);
+    final group = groupAsync.value;
+    final members = membersAsync.value ?? const <Member>[];
+    final activeMember = ref.watch(activeMemberProvider);
+    final viewRole = ref.watch(effectiveViewRoleProvider);
+    final selectedDate = ref.watch(selectedTodayDateProvider);
+    final selectedYearMonth = formatYearMonth(selectedDate);
+
+    final tripsAsync = ref.watch(monthTripsProvider(selectedYearMonth));
+    final closedMonths =
+        ref.watch(closedMonthsProvider).value ?? const <String>{};
+    final liveFuelAsync = ref.watch(liveFuelProvider);
+
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+
+    if (group == null && (groupAsync.isLoading || membersAsync.isLoading)) {
+      return const Scaffold(
+        body: SafeArea(
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
+
+    if (group == null) {
+      return Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'No se pudo cargar el grupo activo.',
+                style: theme.textTheme.bodyLarge,
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final activeMembers =
+        members.where((m) => m.isActive).toList(growable: false);
+    final activeIds = activeMembers.map((m) => m.id).toSet();
+    final monthTrips = tripsAsync.value ?? const <Trip>[];
+
+    Trip? existingStandardTrip;
+    final specialTripsOnDate = <Trip>[];
+    for (final trip in monthTrips) {
+      if (normalizeCalendarDate(trip.tripDate) != selectedDate) continue;
+      if (trip.isSpecial) {
+        specialTripsOnDate.add(trip);
+      } else {
+        existingStandardTrip ??= trip;
+      }
+    }
+
+    _syncDraftIfNeeded(
+      selectedDate: selectedDate,
+      activeMembers: activeMembers,
+      hasTripsLoaded: tripsAsync.hasValue,
+      existingStandardTrip: existingStandardTrip,
+    );
+
+    final isMonthClosed = closedMonths.contains(selectedYearMonth);
+    final liveQuote = resolveFuelQuote(
+      group: group,
+      liveFuelAsync: liveFuelAsync,
+      quickOverridePrice: _quickFuelPriceOverride,
+    );
+
+    final useFrozenTripPrice = existingStandardTrip != null &&
+        _quickFuelPriceOverride == null &&
+        existingStandardTrip.fuelPricePerL > 0;
+    final effectiveFuelPrice = useFrozenTripPrice
+        ? existingStandardTrip.fuelPricePerL
+        : liveQuote.pricePerL;
+    final effectiveFuelSourceLabel = useFrozenTripPrice
+        ? existingStandardTrip.fuelSourceLabel
+        : liveQuote.sourceLabel;
+
+    final driverId = members
+            .cast<Member?>()
+            .firstWhere((m) => m?.isDriver ?? false, orElse: () => null)
+            ?.id ??
+        '';
+    final membersById = {for (final m in members) m.id: m};
+
+    final orderedOutboundIds = activeMembers
+        .where(
+          (m) =>
+              _outboundSelectedIds.contains(m.id) && activeIds.contains(m.id),
+        )
+        .map((m) => m.id)
+        .toList(growable: false);
+    final orderedReturnIds = activeMembers
+        .where(
+          (m) => _returnSelectedIds.contains(m.id) && activeIds.contains(m.id),
+        )
+        .map((m) => m.id)
+        .toList(growable: false);
+
+    final calculation = TripCostCalculator.calculate(
+      baseDistanceKm: group.baseDistanceKm,
+      consumptionLPer100Km: group.consumptionLPer100Km,
+      fuelPricePerL: effectiveFuelPrice,
+      mode: _mode,
+      outboundMemberIds: orderedOutboundIds,
+      returnMemberIds: orderedReturnIds,
+      driverId: driverId,
+    );
+
+    final effectiveCardDistance = _mode == TripMode.roundTrip
+        ? group.baseDistanceKm
+        : group.baseDistanceKm / 2.0;
+
+    final showUseLivePriceButton = useFrozenTripPrice &&
+        !isMonthClosed &&
+        !liveQuote.isFallbackEstimate &&
+        (liveQuote.pricePerL - existingStandardTrip.fuelPricePerL).abs() >=
+            0.0005;
+
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+            _TodayHeader(
+              groupName: group.name,
+              activeMember: activeMember,
+              viewRole: viewRole,
+              onToggleRolePreview: activeMember?.isDriver == true
+                  ? () {
+                      final next = viewRole == ActiveViewRole.driver
+                          ? ActiveViewRole.passenger
+                          : ActiveViewRole.driver;
+                      ref
+                          .read(activeViewRoleOverrideProvider.notifier)
+                          .setRoleOverride(next);
+                    }
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            FuelBanner(
+              quickPriceOverride: _quickFuelPriceOverride,
+              onQuickPriceChanged: (price) {
+                setState(() => _quickFuelPriceOverride = price);
+              },
+            ),
+            const SizedBox(height: 12),
+            _DateStepperBar(
+              selectedDate: selectedDate,
+              isMonthClosed: isMonthClosed,
+              onStepDays: (delta) =>
+                  ref.read(selectedTodayDateProvider.notifier).stepDays(delta),
+              onPickDate: () => _pickDate(context, selectedDate),
+              onAddSpecial: () =>
+                  showSpecialTripSheet(context, date: selectedDate),
+            ),
+            if (isMonthClosed) ...[
+              const SizedBox(height: 12),
+              _ClosedMonthBanner(yearMonth: selectedYearMonth),
+            ],
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Icon(
+                                existingStandardTrip != null
+                                    ? Icons.check_circle_rounded
+                                    : Icons.directions_car_rounded,
+                                size: 20,
+                                color: existingStandardTrip != null
+                                    ? ext.paidColor
+                                    : colorScheme.primary,
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  existingStandardTrip != null
+                                      ? 'Viaje estándar (guardado)'
+                                      : 'Viaje estándar',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: ext.subtleBorderColor),
+                          ),
+                          child: Text(
+                            '${effectiveCardDistance.toStringAsFixed(1)} km',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    SegmentedButton<TripMode>(
+                      showSelectedIcon: false,
+                      style: SegmentedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      segments: const [
+                        ButtonSegment<TripMode>(
+                          value: TripMode.roundTrip,
+                          label: Text(
+                            'Ida y vuelta',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        ButtonSegment<TripMode>(
+                          value: TripMode.outbound,
+                          label: Text(
+                            'Solo ida',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        ButtonSegment<TripMode>(
+                          value: TripMode.returnOnly,
+                          label: Text(
+                            'Solo vuelta',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                      selected: {_mode},
+                      onSelectionChanged: isMonthClosed || _isSaving
+                          ? null
+                          : (selection) {
+                              setState(() {
+                                _mode = selection.first;
+                                if (_mode != TripMode.roundTrip) {
+                                  _splitByLeg = false;
+                                }
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 14),
+                    if (activeMembers.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'No hay miembros activos en este grupo.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      )
+                    else ...[
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: _mode == TripMode.roundTrip && _splitByLeg
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _LegSectionHeader(
+                                    label: 'Ida',
+                                    count: orderedOutboundIds.length,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  MemberChipSelector(
+                                    members: activeMembers,
+                                    selectedIds: _outboundSelectedIds,
+                                    enabled: !isMonthClosed && !_isSaving,
+                                    onToggle: (id) => _toggleLegSelection(
+                                      isOutbound: true,
+                                      memberId: id,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  _LegSectionHeader(
+                                    label: 'Vuelta',
+                                    count: orderedReturnIds.length,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  MemberChipSelector(
+                                    members: activeMembers,
+                                    selectedIds: _returnSelectedIds,
+                                    enabled: !isMonthClosed && !_isSaving,
+                                    onToggle: (id) => _toggleLegSelection(
+                                      isOutbound: false,
+                                      memberId: id,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : MemberChipSelector(
+                                members: activeMembers,
+                                selectedIds: _mode == TripMode.returnOnly
+                                    ? _returnSelectedIds
+                                    : _outboundSelectedIds,
+                                enabled: !isMonthClosed && !_isSaving,
+                                onToggle: _toggleSingleSelection,
+                              ),
+                      ),
+                      if (_mode == TripMode.roundTrip) ...[
+                        const SizedBox(height: 10),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: isMonthClosed || _isSaving
+                              ? null
+                              : () => _toggleSplitByLeg(!_splitByLeg),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.alt_route_rounded,
+                                  size: 18,
+                                  color: colorScheme.primary,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Separar ida y vuelta por persona',
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Switch(
+                                  value: _splitByLeg,
+                                  onChanged: isMonthClosed || _isSaving
+                                      ? null
+                                      : _toggleSplitByLeg,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                    const SizedBox(height: 12),
+                    TripCostPreviewBanner(
+                      calculation: calculation,
+                      membersById: membersById,
+                      driverId: driverId,
+                      subtitle: useFrozenTripPrice
+                          ? 'Precio guardado: ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
+                          : '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',
+                    ),
+                    if (showUseLivePriceButton) ...[
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () => setState(
+                            () => _quickFuelPriceOverride = liveQuote.pricePerL,
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: Text(
+                            'Usar precio actual (${CurrencyFormat.pricePerLiter(liveQuote.pricePerL)})',
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      height: 50,
+                      child: FilledButton.icon(
+                        onPressed: (!isMonthClosed &&
+                                calculation.isValid &&
+                                !_isSaving &&
+                                activeMembers.isNotEmpty)
+                            ? () => _saveStandardTrip(
+                                  group: group,
+                                  selectedDate: selectedDate,
+                                  calculation: calculation,
+                                  effectiveFuelPrice: effectiveFuelPrice,
+                                  effectiveFuelSourceLabel:
+                                      effectiveFuelSourceLabel,
+                                  existingStandardTrip: existingStandardTrip,
+                                  activeMember: activeMember,
+                                )
+                            : null,
+                        icon: _isSaving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                ),
+                              )
+                            : Icon(
+                                existingStandardTrip != null
+                                    ? Icons.update_rounded
+                                    : Icons.check_rounded,
+                              ),
+                        label: Text(
+                          existingStandardTrip != null
+                              ? 'Actualizar viaje'
+                              : 'Guardar viaje',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            _SpecialTripsSection(
+              date: selectedDate,
+              specialTrips: specialTripsOnDate,
+              isMonthClosed: isMonthClosed,
+              onAdd: () => showSpecialTripSheet(context, date: selectedDate),
+              onEdit: (trip) => showSpecialTripSheet(
+                context,
+                date: selectedDate,
+                existingTrip: trip,
+              ),
+            ),
+            const SizedBox(height: 14),
+            MonthlyGlanceCard(yearMonth: selectedYearMonth),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickDate(BuildContext context, DateTime current) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null && mounted) {
+      ref.read(selectedTodayDateProvider.notifier).setDate(picked);
+    }
+  }
+
+  Future<void> _saveStandardTrip({
+    required GroupConfig group,
+    required DateTime selectedDate,
+    required TripCalculationResult calculation,
+    required double effectiveFuelPrice,
+    required String effectiveFuelSourceLabel,
+    required Trip? existingStandardTrip,
+    required Member? activeMember,
+  }) async {
+    if (_isSaving || !calculation.isValid) return;
+
+    setState(() => _isSaving = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final actorId = activeMember?.id ?? '';
+    final actorName = activeMember?.name ?? 'Un miembro';
+
+    final participants = calculation.participantLegs
+        .map(
+          (entry) => TripParticipant(
+            memberId: entry.memberId,
+            leg: entry.leg,
+            shareAmount: entry.shareAmount,
+          ),
+        )
+        .toList(growable: false);
+
+    final trip = Trip(
+      id: existingStandardTrip?.id ?? '',
+      groupId: group.id,
+      tripDate: selectedDate,
+      isSpecial: false,
+      mode: _mode,
+      distanceKm: calculation.effectiveDistanceKm,
+      fuelPricePerL: effectiveFuelPrice,
+      fuelSourceLabel: effectiveFuelSourceLabel,
+      totalCost: calculation.totalCost,
+      createdBy: existingStandardTrip?.createdBy ??
+          (actorId.isEmpty ? null : actorId),
+      updatedBy: actorId.isEmpty ? null : actorId,
+    );
+
+    try {
+      await ref.read(tripRepositoryProvider).upsertStandardTrip(
+            trip: trip,
+            participants: participants,
+            actorMemberId: actorId,
+            actorName: actorName,
+          );
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _quickFuelPriceOverride = null;
+      });
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(
+            existingStandardTrip != null
+                ? 'Viaje actualizado correctamente'
+                : 'Viaje guardado correctamente',
+          ),
+        ),
+      );
+    } on MonthClosedException {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text('El mes está cerrado y no permite modificar viajes.'),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text('No se pudo guardar el viaje. Inténtalo de nuevo.'),
+        ),
+      );
+    }
+  }
+}
+
+class _TodayHeader extends StatelessWidget {
+  const _TodayHeader({
+    required this.groupName,
+    required this.activeMember,
+    required this.viewRole,
+    required this.onToggleRolePreview,
+  });
+
+  final String groupName;
+  final Member? activeMember;
+  final ActiveViewRole viewRole;
+  final VoidCallback? onToggleRolePreview;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDriverView = viewRole == ActiveViewRole.driver;
+    final roleColor = isDriverView ? colorScheme.primary : colorScheme.tertiary;
+
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                groupName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              if (activeMember != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'Sesión: ${activeMember!.name}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: onToggleRolePreview,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: roleColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: roleColor.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    isDriverView
+                        ? Icons.directions_car_rounded
+                        : Icons.person_rounded,
+                    size: 15,
+                    color: roleColor,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    isDriverView ? 'Vista Conductor' : 'Vista Pasajero',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: roleColor,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DateStepperBar extends StatelessWidget {
+  const _DateStepperBar({
+    required this.selectedDate,
+    required this.isMonthClosed,
+    required this.onStepDays,
+    required this.onPickDate,
+    required this.onAddSpecial,
+  });
+
+  final DateTime selectedDate;
+  final bool isMonthClosed;
+  final ValueChanged<int> onStepDays;
+  final VoidCallback onPickDate;
+  final VoidCallback onAddSpecial;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            height: 46,
+            decoration: BoxDecoration(
+              color: ext.surfaceCardColor,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: ext.subtleBorderColor),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Día anterior',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => onStepDays(-1),
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: onPickDate,
+                    child: Center(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.calendar_today_rounded,
+                            size: 14,
+                            color: colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              formatTodayStepperLabel(selectedDate),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Día siguiente',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => onStepDays(1),
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          height: 46,
+          child: FilledButton.tonal(
+            onPressed: isMonthClosed ? null : onAddSpecial,
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            child: const Text('+ Especial'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ClosedMonthBanner extends StatelessWidget {
+  const _ClosedMonthBanner({required this.yearMonth});
+
+  final String yearMonth;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ext = GasGroupThemeExtension.of(context);
+    final monthName = CurrencyFormat.monthNameEs(yearMonth);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: ext.pendingColor.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: ext.pendingColor.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.lock_outline_rounded,
+            size: 20,
+            color: ext.pendingColor,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Mes cerrado (solo lectura)',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '$monthName está cerrado y no permite guardar ni editar viajes.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LegSectionHeader extends StatelessWidget {
+  const _LegSectionHeader({
+    required this.label,
+    required this.count,
+  });
+
+  final String label;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Row(
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: colorScheme.primaryContainer,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '$count',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colorScheme.onPrimaryContainer,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SpecialTripsSection extends StatelessWidget {
+  const _SpecialTripsSection({
+    required this.date,
+    required this.specialTrips,
+    required this.isMonthClosed,
+    required this.onAdd,
+    required this.onEdit,
+  });
+
+  final DateTime date;
+  final List<Trip> specialTrips;
+  final bool isMonthClosed;
+  final VoidCallback onAdd;
+  final ValueChanged<Trip> onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.auto_awesome_outlined,
+                  size: 18,
+                  color: colorScheme.secondary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Viajes especiales hoy (${specialTrips.length})',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: isMonthClosed ? null : onAdd,
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Añadir'),
+                ),
+              ],
+            ),
+            if (specialTrips.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Sin viajes especiales en ${formatSpanishShortDate(date)}.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else ...[
+              const SizedBox(height: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < specialTrips.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => onEdit(specialTrips[i]),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: ext.subtleBorderColor),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      specialTrips[i].notes?.trim().isNotEmpty ==
+                                              true
+                                          ? specialTrips[i].notes!.trim()
+                                          : 'Viaje especial',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelLarge?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${specialTrips[i].participants.length} pers. · ${specialTrips[i].distanceKm > 0 ? '${specialTrips[i].distanceKm.toStringAsFixed(1)} km' : 'Coste fijo'}',
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                CurrencyFormat.euros(specialTrips[i].totalCost),
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  color: colorScheme.primary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 18,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
