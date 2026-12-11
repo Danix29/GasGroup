@@ -1,0 +1,276 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gasgroup/core/theme/local_prefs_store.dart';
+import 'package:gasgroup/data/services/fuel_price_service.dart';
+import 'package:gasgroup/domain/models/fuel_models.dart';
+import 'package:http/http.dart' as http;
+import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _MockHttpClient extends Mock implements http.Client {}
+
+void main() {
+  setUpAll(() {
+    registerFallbackValue(Uri.parse('https://example.supabase.co'));
+  });
+
+  const supabaseUrl = 'https://example.supabase.co';
+  const supabaseAnonKey = 'test-anon-key';
+
+  String buildSamplePayload({
+    String fetchedAt = '2026-12-11T10:30:00.000Z',
+    bool cached = false,
+    double price1 = 1.489,
+    double price2 = 1.529,
+  }) {
+    return jsonEncode({
+      'fetchedAt': fetchedAt,
+      'cached': cached,
+      'stations': [
+        {
+          'stationId': '1001',
+          'name': 'PLENOIL TORREJÓN',
+          'address': 'Av. de la Constitución 12',
+          'municipality': 'Torrejón de Ardoz',
+          'price': price1,
+          'schedule': 'L-D: 24H',
+        },
+        {
+          'stationId': '2002',
+          'name': 'REPSOL ALCALÁ',
+          'address': 'Vía Complutense 44',
+          'municipality': 'Alcalá de Henares',
+          'price': price2,
+          'schedule': 'L-D: 06:00-23:00',
+        },
+      ],
+      'municipalityAverages': {
+        'TORREJÓN DE ARDOZ': price1,
+        'ALCALÁ DE HENARES': price2,
+      },
+    });
+  }
+
+  Future<LocalPrefsStore> createPrefsStore([
+    Map<String, Object> initialValues = const {},
+  ]) async {
+    SharedPreferences.setMockInitialValues(initialValues);
+    final prefs = await SharedPreferences.getInstance();
+    return LocalPrefsStore(prefs);
+  }
+
+  group('EdgeFuelPriceService', () {
+    test(
+      'HTTP 200 parses stations & municipalityAverages, caches raw JSON, and returns isFromCache: false',
+      () async {
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        final payload = buildSamplePayload();
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response(payload, 200));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+          selectedStationId: '1001',
+        );
+
+        expect(result.isFromCache, isFalse);
+        expect(
+          result.fetchedAt,
+          DateTime.parse('2026-12-11T10:30:00.000Z'),
+        );
+        expect(result.stations, hasLength(2));
+        expect(result.stations.first.stationId, '1001');
+        expect(result.stations.first.name, 'PLENOIL TORREJÓN');
+        expect(result.stations.first.price, 1.489);
+        expect(result.municipalityAverages['TORREJÓN DE ARDOZ'], 1.489);
+        expect(result.municipalityAverages['ALCALÁ DE HENARES'], 1.529);
+
+        expect(prefsStore.cachedFuelPayloadJson, payload);
+        expect(
+          prefsStore.cachedFuelFetchedAt,
+          DateTime.parse('2026-12-11T10:30:00.000Z'),
+        );
+
+        final captured = verify(
+          () => client.get(
+            captureAny(),
+            headers: captureAny(named: 'headers'),
+          ),
+        ).captured;
+        final uri = captured[0] as Uri;
+        final headers = captured[1] as Map<String, String>;
+
+        expect(uri.path, '/functions/v1/fuel-prices');
+        expect(
+          uri.queryParameters['municipalities'],
+          'TORREJÓN DE ARDOZ,ALCALÁ DE HENARES',
+        );
+        expect(uri.queryParameters['fuelType'], 'gasolina95');
+        expect(uri.queryParameters['stationId'], '1001');
+        expect(headers['apikey'], supabaseAnonKey);
+        expect(headers['Authorization'], 'Bearer $supabaseAnonKey');
+      },
+    );
+
+    test(
+      'HTTP 500 falls back to LocalPrefsStore cached payload with isFromCache: true',
+      () async {
+        final client = _MockHttpClient();
+        final cachedAt = DateTime.utc(2026, 12, 11, 8, 15);
+        final cachedJson = buildSamplePayload(
+          fetchedAt: cachedAt.toIso8601String(),
+          price1: 1.455,
+          price2: 1.495,
+        );
+        final prefsStore = await createPrefsStore();
+        await prefsStore.saveCachedFuelPayload(cachedJson, cachedAt);
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response('Internal Server Error', 500));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+        );
+
+        expect(result.isFromCache, isTrue);
+        expect(result.fetchedAt, cachedAt);
+        expect(result.stations, hasLength(2));
+        expect(result.stations.first.price, 1.455);
+        expect(result.municipalityAverages['TORREJÓN DE ARDOZ'], 1.455);
+        expect(prefsStore.cachedFuelPayloadJson, cachedJson);
+      },
+    );
+
+    test(
+      'TimeoutException falls back to cached payload with isFromCache: true',
+      () async {
+        final client = _MockHttpClient();
+        final cachedAt = DateTime.utc(2026, 12, 11, 7, 0);
+        final cachedJson = buildSamplePayload(
+          fetchedAt: cachedAt.toIso8601String(),
+          price1: 1.469,
+          price2: 1.509,
+        );
+        final prefsStore = await createPrefsStore();
+        await prefsStore.saveCachedFuelPayload(cachedJson, cachedAt);
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenThrow(TimeoutException('Request timed out'));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+        );
+
+        expect(result.isFromCache, isTrue);
+        expect(result.fetchedAt, cachedAt);
+        expect(result.stations.first.price, 1.469);
+      },
+    );
+
+    test(
+      'ClientException falls back to cached payload with isFromCache: true',
+      () async {
+        final client = _MockHttpClient();
+        final cachedAt = DateTime.utc(2026, 12, 11, 6, 45);
+        final cachedJson = buildSamplePayload(
+          fetchedAt: cachedAt.toIso8601String(),
+          price1: 1.444,
+          price2: 1.484,
+        );
+        final prefsStore = await createPrefsStore();
+        await prefsStore.saveCachedFuelPayload(cachedJson, cachedAt);
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenThrow(http.ClientException('Network unreachable'));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasoleoA,
+        );
+
+        expect(result.isFromCache, isTrue);
+        expect(result.stations.first.price, 1.444);
+      },
+    );
+
+    test(
+      'HTTP failure with empty cache throws FuelPriceUnavailableException',
+      () async {
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response('{"error":"MITECO_UNAVAILABLE"}', 502));
+
+        await expectLater(
+          () => service.fetchMadridStations(fuelType: FuelType.gasolina95),
+          throwsA(isA<FuelPriceUnavailableException>()),
+        );
+      },
+    );
+
+    test(
+      'TimeoutException with empty cache throws FuelPriceUnavailableException',
+      () async {
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenThrow(TimeoutException('Timed out'));
+
+        await expectLater(
+          () => service.fetchMadridStations(fuelType: FuelType.gasolina95),
+          throwsA(isA<FuelPriceUnavailableException>()),
+        );
+      },
+    );
+  });
+}

@@ -1,0 +1,240 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../../core/theme/local_prefs_store.dart';
+import '../../domain/models/fuel_models.dart';
+
+/// Thrown when live fuel prices cannot be retrieved and no local cache exists.
+class FuelPriceUnavailableException implements Exception {
+  const FuelPriceUnavailableException([
+    this.message =
+        'No se pudieron obtener los precios de combustible y no hay caché local.',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => 'FuelPriceUnavailableException: $message';
+}
+
+/// Normalized response returned by [FuelPriceService.fetchMadridStations].
+class FuelFetchResult {
+  const FuelFetchResult({
+    required this.stations,
+    required this.municipalityAverages,
+    required this.isFromCache,
+    required this.fetchedAt,
+  });
+
+  final List<FuelStation> stations;
+  final Map<String, double> municipalityAverages;
+  final bool isFromCache;
+  final DateTime fetchedAt;
+
+  /// Finds the station matching [stationId], or `null` if absent.
+  FuelStation? findStation(String? stationId) {
+    if (stationId == null || stationId.isEmpty) return null;
+    for (final station in stations) {
+      if (station.stationId == stationId) return station;
+    }
+    return null;
+  }
+
+  /// Mean price across [stations], or `null` when [stations] is empty.
+  double? get overallAveragePrice {
+    if (stations.isEmpty) return null;
+    final sum = stations.fold<double>(0.0, (acc, s) => acc + s.price);
+    return sum / stations.length;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is FuelFetchResult &&
+            other.isFromCache == isFromCache &&
+            other.fetchedAt == fetchedAt &&
+            _listEquals(other.stations, stations) &&
+            _mapEquals(other.municipalityAverages, municipalityAverages);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        isFromCache,
+        fetchedAt,
+        Object.hashAll(stations),
+        Object.hashAll(
+          municipalityAverages.entries.map((e) => Object.hash(e.key, e.value)),
+        ),
+      );
+
+  static bool _listEquals<T>(List<T> a, List<T> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _mapEquals<K, V>(Map<K, V> a, Map<K, V> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || a[key] != b[key]) return false;
+    }
+    return true;
+  }
+}
+
+/// Service contract for fetching live Madrid fuel station prices.
+abstract class FuelPriceService {
+  Future<FuelFetchResult> fetchMadridStations({
+    required FuelType fuelType,
+    List<String> municipalities = const [
+      'TORREJÓN DE ARDOZ',
+      'ALCALÁ DE HENARES',
+    ],
+    String? selectedStationId,
+  });
+}
+
+/// Fetches MITECO fuel prices via the Supabase `fuel-prices` Edge Function
+/// with a 10-second timeout and transparent [LocalPrefsStore] offline fallback.
+class EdgeFuelPriceService implements FuelPriceService {
+  EdgeFuelPriceService({
+    required String supabaseUrl,
+    required this._supabaseAnonKey,
+    required this._prefsStore,
+    http.Client? httpClient,
+    this._timeout = const Duration(seconds: 10),
+  })  : _supabaseUrl = supabaseUrl.endsWith('/')
+            ? supabaseUrl.substring(0, supabaseUrl.length - 1)
+            : supabaseUrl,
+        _httpClient = httpClient ?? http.Client();
+
+  final String _supabaseUrl;
+  final String _supabaseAnonKey;
+  final LocalPrefsStore _prefsStore;
+  final http.Client _httpClient;
+  final Duration _timeout;
+
+  @override
+  Future<FuelFetchResult> fetchMadridStations({
+    required FuelType fuelType,
+    List<String> municipalities = const [
+      'TORREJÓN DE ARDOZ',
+      'ALCALÁ DE HENARES',
+    ],
+    String? selectedStationId,
+  }) async {
+    if (_supabaseUrl.isEmpty) {
+      return _loadFromCacheOrThrow();
+    }
+
+    final queryParams = <String, String>{
+      'municipalities': municipalities.join(','),
+      'fuelType': fuelType.dbValue,
+      if (selectedStationId != null && selectedStationId.trim().isNotEmpty)
+        'stationId': selectedStationId.trim(),
+    };
+
+    final uri = Uri.parse('$_supabaseUrl/functions/v1/fuel-prices')
+        .replace(queryParameters: queryParams);
+
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (_supabaseAnonKey.isNotEmpty) ...{
+        'apikey': _supabaseAnonKey,
+        'Authorization': 'Bearer $_supabaseAnonKey',
+      },
+    };
+
+    try {
+      final response = await _httpClient.get(uri, headers: headers).timeout(
+            _timeout,
+          );
+
+      if (response.statusCode == 200) {
+        final parsed = _parsePayload(response.body, isFromCache: false);
+        await _prefsStore.saveCachedFuelPayload(
+          response.body,
+          parsed.fetchedAt,
+        );
+        return parsed;
+      }
+    } on FuelPriceUnavailableException {
+      rethrow;
+    } on Exception {
+      return _loadFromCacheOrThrow();
+    } on TypeError {
+      return _loadFromCacheOrThrow();
+    }
+
+    return _loadFromCacheOrThrow();
+  }
+
+  FuelFetchResult _loadFromCacheOrThrow() {
+    final cachedJson = _prefsStore.cachedFuelPayloadJson;
+    if (cachedJson == null || cachedJson.isEmpty) {
+      throw const FuelPriceUnavailableException();
+    }
+
+    try {
+      return _parsePayload(
+        cachedJson,
+        isFromCache: true,
+        overrideFetchedAt: _prefsStore.cachedFuelFetchedAt,
+      );
+    } on Object {
+      throw const FuelPriceUnavailableException(
+        'La caché local de combustible no es válida y no hay conexión.',
+      );
+    }
+  }
+
+  FuelFetchResult _parsePayload(
+    String rawJson, {
+    required bool isFromCache,
+    DateTime? overrideFetchedAt,
+  }) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Fuel payload root must be a JSON object.');
+    }
+
+    final stationsRaw = decoded['stations'];
+    if (stationsRaw is! List<dynamic>) {
+      throw const FormatException('Fuel payload missing stations list.');
+    }
+
+    final stations = stationsRaw
+        .map(
+          (item) => FuelStation.fromJson(
+            Map<String, dynamic>.from(item as Map),
+          ),
+        )
+        .toList(growable: false);
+
+    final averagesRaw = decoded['municipalityAverages'];
+    final averages = <String, double>{};
+    if (averagesRaw is Map) {
+      for (final entry in averagesRaw.entries) {
+        averages[entry.key.toString()] = (entry.value as num).toDouble();
+      }
+    }
+
+    final rawFetchedAt = decoded['fetchedAt'] as String?;
+    final fetchedAt = overrideFetchedAt ??
+        (rawFetchedAt != null ? DateTime.tryParse(rawFetchedAt) : null) ??
+        DateTime.now().toUtc();
+
+    return FuelFetchResult(
+      stations: List.unmodifiable(stations),
+      municipalityAverages: Map.unmodifiable(averages),
+      isFromCache: isFromCache,
+      fetchedAt: fetchedAt,
+    );
+  }
+}

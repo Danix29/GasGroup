@@ -1,0 +1,455 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../core/theme/local_prefs_store.dart';
+import '../core/theme/theme_models.dart';
+import '../data/repositories/group_repository.dart';
+import '../data/repositories/settlement_repository.dart';
+import '../data/repositories/trip_repository.dart';
+import '../data/services/fuel_price_service.dart';
+import '../domain/models/fuel_models.dart';
+import '../domain/models/group_models.dart';
+import '../domain/models/settlement_models.dart';
+import '../domain/models/trip_models.dart';
+import '../domain/services/monthly_balance_calculator.dart';
+
+const Object _unset = Object();
+
+/// Formats [date] as canonical `'YYYY-MM'`.
+String formatYearMonth(DateTime date) {
+  final y = date.year.toString().padLeft(4, '0');
+  final m = date.month.toString().padLeft(2, '0');
+  return '$y-$m';
+}
+
+/// Normalizes [date] to local midnight (`year, month, day`).
+DateTime normalizeCalendarDate(DateTime date) {
+  return DateTime(date.year, date.month, date.day);
+}
+
+/// Active group + member session stored on this device.
+class SessionState {
+  const SessionState({
+    this.groupId,
+    this.memberId,
+  });
+
+  final String? groupId;
+  final String? memberId;
+
+  bool get isConfigured =>
+      groupId != null &&
+      groupId!.isNotEmpty &&
+      memberId != null &&
+      memberId!.isNotEmpty;
+
+  SessionState copyWith({
+    Object? groupId = _unset,
+    Object? memberId = _unset,
+  }) {
+    return SessionState(
+      groupId: identical(groupId, _unset) ? this.groupId : groupId as String?,
+      memberId:
+          identical(memberId, _unset) ? this.memberId : memberId as String?,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is SessionState &&
+            other.groupId == groupId &&
+            other.memberId == memberId;
+  }
+
+  @override
+  int get hashCode => Object.hash(groupId, memberId);
+
+  @override
+  String toString() => 'SessionState(groupId: $groupId, memberId: $memberId)';
+}
+
+/// Build-time Supabase URL injected via `--dart-define=SUPABASE_URL=...`.
+final supabaseUrlProvider = Provider<String>(
+  (ref) => const String.fromEnvironment('SUPABASE_URL'),
+);
+
+/// Build-time Supabase anon/publishable key via `--dart-define=SUPABASE_ANON_KEY=...`.
+final supabaseAnonKeyProvider = Provider<String>(
+  (ref) => const String.fromEnvironment('SUPABASE_ANON_KEY'),
+);
+
+/// Shared [http.Client] closed automatically when the container disposes.
+final httpClientProvider = Provider<http.Client>((ref) {
+  final client = http.Client();
+  ref.onDispose(client.close);
+  return client;
+});
+
+/// Active [SupabaseClient] instance (initialized in `main.dart`).
+final supabaseClientProvider = Provider<SupabaseClient>(
+  (ref) => Supabase.instance.client,
+);
+
+/// Device-local preferences store; overridden in `main.dart` with initialized `SharedPreferences`.
+final localPrefsStoreProvider = Provider<LocalPrefsStore>((ref) {
+  throw UnimplementedError(
+    'localPrefsStoreProvider must be overridden with an initialized LocalPrefsStore.',
+  );
+});
+
+class DisplayModeNotifier extends Notifier<AppDisplayMode> {
+  @override
+  AppDisplayMode build() {
+    return ref.watch(localPrefsStoreProvider).displayMode;
+  }
+
+  Future<void> setDisplayMode(AppDisplayMode mode) async {
+    state = mode;
+    await ref.read(localPrefsStoreProvider).setDisplayMode(mode);
+  }
+}
+
+/// Reactive light/dark/AMOLED/system display mode preference.
+final displayModeProvider =
+    NotifierProvider<DisplayModeNotifier, AppDisplayMode>(
+  DisplayModeNotifier.new,
+);
+
+class ColorThemeNotifier extends Notifier<AppColorTheme> {
+  @override
+  AppColorTheme build() {
+    return ref.watch(localPrefsStoreProvider).colorTheme;
+  }
+
+  Future<void> setColorTheme(AppColorTheme theme) async {
+    state = theme;
+    await ref.read(localPrefsStoreProvider).setColorTheme(theme);
+  }
+}
+
+/// Reactive visual color palette preference (`Minimal`, `Neón`, `Pastel`, `Universitario`).
+final colorThemeProvider = NotifierProvider<ColorThemeNotifier, AppColorTheme>(
+  ColorThemeNotifier.new,
+);
+
+class StartTabNotifier extends Notifier<StartTabPreference> {
+  @override
+  StartTabPreference build() {
+    return ref.watch(localPrefsStoreProvider).startTab;
+  }
+
+  Future<void> setStartTab(StartTabPreference tab) async {
+    state = tab;
+    await ref.read(localPrefsStoreProvider).setStartTab(tab);
+  }
+}
+
+/// Reactive preferred initial navigation tab (`Hoy` vs `Calendario`).
+final startTabProvider =
+    NotifierProvider<StartTabNotifier, StartTabPreference>(
+  StartTabNotifier.new,
+);
+
+class ActiveViewRoleOverrideNotifier extends Notifier<ActiveViewRole?> {
+  @override
+  ActiveViewRole? build() {
+    return ref.watch(localPrefsStoreProvider).activeViewRoleOverride;
+  }
+
+  Future<void> setRoleOverride(ActiveViewRole? role) async {
+    state = role;
+    await ref.read(localPrefsStoreProvider).setActiveViewRoleOverride(role);
+  }
+}
+
+/// Optional local UI perspective override (`Conductor` vs `Pasajero`).
+final activeViewRoleOverrideProvider =
+    NotifierProvider<ActiveViewRoleOverrideNotifier, ActiveViewRole?>(
+  ActiveViewRoleOverrideNotifier.new,
+);
+
+class SessionNotifier extends Notifier<SessionState> {
+  @override
+  SessionState build() {
+    final store = ref.watch(localPrefsStoreProvider);
+    return SessionState(
+      groupId: store.activeGroupId,
+      memberId: store.activeMemberId,
+    );
+  }
+
+  Future<void> setSession({
+    required String groupId,
+    required String memberId,
+  }) async {
+    state = SessionState(groupId: groupId, memberId: memberId);
+    final store = ref.read(localPrefsStoreProvider);
+    await store.setActiveGroupId(groupId);
+    await store.setActiveMemberId(memberId);
+  }
+
+  Future<void> setActiveMember(String memberId) async {
+    state = state.copyWith(memberId: memberId);
+    await ref.read(localPrefsStoreProvider).setActiveMemberId(memberId);
+  }
+
+  Future<void> clearSession() async {
+    state = const SessionState();
+    await ref.read(localPrefsStoreProvider).clearSession();
+  }
+}
+
+/// Active joined group & member profile on this device.
+final sessionProvider = NotifierProvider<SessionNotifier, SessionState>(
+  SessionNotifier.new,
+);
+
+class SelectedTodayDateNotifier extends Notifier<DateTime> {
+  @override
+  DateTime build() {
+    return normalizeCalendarDate(DateTime.now());
+  }
+
+  void setDate(DateTime date) {
+    state = normalizeCalendarDate(date);
+  }
+
+  void stepDays(int deltaDays) {
+    setDate(DateTime(state.year, state.month, state.day + deltaDays));
+  }
+
+  void resetToToday() {
+    setDate(DateTime.now());
+  }
+}
+
+/// Selected date in the "Hoy" quick-log screen.
+final selectedTodayDateProvider =
+    NotifierProvider<SelectedTodayDateNotifier, DateTime>(
+  SelectedTodayDateNotifier.new,
+);
+
+class SelectedYearMonthNotifier extends Notifier<String> {
+  @override
+  String build() {
+    return formatYearMonth(DateTime.now());
+  }
+
+  void setYearMonth(String yearMonth) {
+    state = yearMonth;
+  }
+
+  void setFromDate(DateTime date) {
+    state = formatYearMonth(date);
+  }
+
+  void stepMonths(int deltaMonths) {
+    final parts = state.split('-');
+    if (parts.length != 2) {
+      state = formatYearMonth(DateTime.now());
+      return;
+    }
+    final year = int.parse(parts[0]);
+    final month = int.parse(parts[1]);
+    state = formatYearMonth(DateTime(year, month + deltaMonths, 1));
+  }
+}
+
+/// Selected `YYYY-MM` month for Calendar & Charts screens.
+final selectedYearMonthProvider =
+    NotifierProvider<SelectedYearMonthNotifier, String>(
+  SelectedYearMonthNotifier.new,
+);
+
+/// Group & member repository backed by Supabase Realtime.
+final groupRepositoryProvider = Provider<GroupRepository>((ref) {
+  return SupabaseGroupRepository(ref.watch(supabaseClientProvider));
+});
+
+/// Trip & activity-log repository backed by Supabase Realtime.
+final tripRepositoryProvider = Provider<TripRepository>((ref) {
+  return SupabaseTripRepository.fromClient(ref.watch(supabaseClientProvider));
+});
+
+/// Settlement, closed-month, and fuel-history repository.
+final settlementRepositoryProvider = Provider<SettlementRepository>((ref) {
+  return SupabaseSettlementRepository(ref.watch(supabaseClientProvider));
+});
+
+/// Resilient MITECO fuel price service with local offline cache fallback.
+final fuelPriceServiceProvider = Provider<FuelPriceService>((ref) {
+  return EdgeFuelPriceService(
+    supabaseUrl: ref.watch(supabaseUrlProvider),
+    supabaseAnonKey: ref.watch(supabaseAnonKeyProvider),
+    prefsStore: ref.watch(localPrefsStoreProvider),
+    httpClient: ref.watch(httpClientProvider),
+  );
+});
+
+/// Live stream of the active [GroupConfig] for the joined session.
+final currentGroupProvider = StreamProvider<GroupConfig?>((ref) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(null);
+  }
+  return ref.watch(groupRepositoryProvider).watchGroup(groupId);
+});
+
+/// Live stream of all members (active and archived) in the active group.
+final groupMembersProvider = StreamProvider<List<Member>>((ref) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <Member>[]);
+  }
+  return ref.watch(groupRepositoryProvider).watchMembers(groupId);
+});
+
+/// Currently selected [Member] in the active group, or `null` if unavailable.
+final activeMemberProvider = Provider<Member?>((ref) {
+  final memberId = ref.watch(sessionProvider.select((s) => s.memberId));
+  if (memberId == null || memberId.isEmpty) return null;
+
+  final members = ref.watch(groupMembersProvider).value;
+  if (members == null) return null;
+
+  for (final member in members) {
+    if (member.id == memberId) return member;
+  }
+  return null;
+});
+
+/// Effective UI view role (local override if set, otherwise active member's role).
+final effectiveViewRoleProvider = Provider<ActiveViewRole>((ref) {
+  final override = ref.watch(activeViewRoleOverrideProvider);
+  if (override != null) return override;
+
+  final member = ref.watch(activeMemberProvider);
+  if (member != null) {
+    return member.isDriver ? ActiveViewRole.driver : ActiveViewRole.passenger;
+  }
+  return ActiveViewRole.passenger;
+});
+
+/// Live stream of trips for a specific `YYYY-MM` month.
+final monthTripsProvider =
+    StreamProvider.family<List<Trip>, String>((ref, yearMonth) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <Trip>[]);
+  }
+  return ref.watch(tripRepositoryProvider).watchMonthTrips(groupId, yearMonth);
+});
+
+/// Live stream of all trips across the group (used for multi-month charts).
+final allTripsProvider = StreamProvider<List<Trip>>((ref) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <Trip>[]);
+  }
+  return ref.watch(tripRepositoryProvider).watchAllTrips(groupId);
+});
+
+/// Live stream of monthly settlement records for a specific `YYYY-MM` month.
+final monthSettlementsProvider =
+    StreamProvider.family<List<MonthlySettlement>, String>((ref, yearMonth) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <MonthlySettlement>[]);
+  }
+  return ref
+      .watch(settlementRepositoryProvider)
+      .watchSettlements(groupId, yearMonth);
+});
+
+/// Live stream of closed `YYYY-MM` month keys for the active group.
+final closedMonthsProvider = StreamProvider<Set<String>>((ref) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <String>{});
+  }
+  return ref.watch(settlementRepositoryProvider).watchClosedMonths(groupId);
+});
+
+/// Live stream of recent collaborative audit log entries.
+final activityLogsProvider = StreamProvider<List<ActivityLogEntry>>((ref) {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  if (groupId == null || groupId.isEmpty) {
+    return Stream.value(const <ActivityLogEntry>[]);
+  }
+  return ref.watch(tripRepositoryProvider).watchActivityLogs(groupId);
+});
+
+/// Live (or cached-fallback) Madrid fuel prices for the active group's fuel & station.
+final liveFuelProvider = FutureProvider<FuelFetchResult>((ref) {
+  final fuelConfig = ref.watch(
+    currentGroupProvider.select(
+      (asyncGroup) => (
+        fuelType: asyncGroup.value?.fuelType ?? FuelType.gasolina95,
+        stationId: asyncGroup.value?.stationId,
+      ),
+    ),
+  );
+
+  return ref.watch(fuelPriceServiceProvider).fetchMadridStations(
+        fuelType: fuelConfig.fuelType,
+        selectedStationId: fuelConfig.stationId,
+      );
+});
+
+/// Historical daily price snapshots for a given station, fuel type, and lookback window.
+final fuelHistoryProvider = FutureProvider.family<List<FuelPriceSnapshot>,
+    ({String stationId, FuelType fuelType, int limitDays})>((ref, args) {
+  return ref.watch(settlementRepositoryProvider).fetchFuelHistory(
+        stationId: args.stationId,
+        fuelType: args.fuelType,
+        limitDays: args.limitDays,
+      );
+});
+
+/// Derived monthly balance & settlement report for a specific `YYYY-MM` month.
+final monthlyBalanceReportProvider =
+    Provider.family<AsyncValue<MonthlyBalanceReport>, String>((ref, yearMonth) {
+  final membersAsync = ref.watch(groupMembersProvider);
+  final tripsAsync = ref.watch(monthTripsProvider(yearMonth));
+  final settlementsAsync = ref.watch(monthSettlementsProvider(yearMonth));
+
+  if (membersAsync.hasError) {
+    return AsyncError(membersAsync.error!, membersAsync.stackTrace!);
+  }
+  if (tripsAsync.hasError) {
+    return AsyncError(tripsAsync.error!, tripsAsync.stackTrace!);
+  }
+  if (settlementsAsync.hasError) {
+    return AsyncError(
+      settlementsAsync.error!,
+      settlementsAsync.stackTrace!,
+    );
+  }
+
+  final members = membersAsync.value;
+  final trips = tripsAsync.value;
+  final settlements = settlementsAsync.value;
+  if (members == null || trips == null || settlements == null) {
+    return const AsyncLoading();
+  }
+
+  String driverId = '';
+  for (final member in members) {
+    if (member.isDriver) {
+      driverId = member.id;
+      break;
+    }
+  }
+
+  return AsyncData(
+    MonthlyBalanceCalculator.compute(
+      yearMonth: yearMonth,
+      allMembers: members,
+      monthTrips: trips,
+      settlements: settlements,
+      driverId: driverId,
+    ),
+  );
+});
