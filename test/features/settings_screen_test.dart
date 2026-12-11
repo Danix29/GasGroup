@@ -260,6 +260,7 @@ class _FakeFuelPriceService implements FuelPriceService {
   });
 
   final Object? error;
+  bool failCorridor = false;
   final List<({FuelType fuelType, List<String> municipalities})> fetchCalls = [];
 
   static const _corridorStations = [
@@ -313,6 +314,9 @@ class _FakeFuelPriceService implements FuelPriceService {
     if (error != null) throw error!;
 
     final includeAll = municipalities.contains('ALL');
+    if (!includeAll && failCorridor) {
+      throw const FuelPriceUnavailableException();
+    }
     final stations = includeAll
         ? [..._madridProvinceExtra, ..._corridorStations]
         : List<FuelStation>.from(_corridorStations)
@@ -942,6 +946,194 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'passenger cannot switch to Vista Conductor in Settings while driver can toggle to Vista Pasajero and back',
+      (tester) async {
+        // 1) Passenger (even without a driver PIN and with a stale driver override
+        // in prefs) sees only a read-only Vista Pasajero badge and no toggle.
+        final passengerGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final passengerFuelService = _FakeFuelPriceService();
+        addTearDown(passengerGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: passengerGroupRepo,
+          fuelService: passengerFuelService,
+          activeMemberId: anaId,
+          viewRoleOverride: ActiveViewRole.driver,
+        );
+
+        expect(find.text('Vista Conductor'), findsNothing);
+        expect(
+          find.byType(SegmentedButton<ActiveViewRole>),
+          findsNothing,
+        );
+        final readonlyBadge =
+            find.byKey(const ValueKey('readonly_passenger_view_badge'));
+        expect(readonlyBadge, findsOneWidget);
+        expect(
+          find.descendant(
+            of: readonlyBadge,
+            matching: find.text('Vista Pasajero'),
+          ),
+          findsOneWidget,
+        );
+
+        final passengerContainer = ProviderScope.containerOf(
+          tester.element(find.byType(SettingsScreen)),
+        );
+        expect(
+          passengerContainer.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+        expect(find.text('Vista de pasajero · Solo lectura'), findsOneWidget);
+        expect(find.text('Añadir miembro'), findsNothing);
+
+        // 2) Driver can toggle between Vista Conductor and Vista Pasajero.
+        final driverGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final driverFuelService = _FakeFuelPriceService();
+        addTearDown(driverGroupRepo.dispose);
+
+        final driverEnv = await buildTestApp(
+          tester,
+          groupRepo: driverGroupRepo,
+          fuelService: driverFuelService,
+          activeMemberId: driverId,
+        );
+
+        expect(
+          find.byType(SegmentedButton<ActiveViewRole>),
+          findsOneWidget,
+        );
+        expect(find.text('Vista Conductor'), findsOneWidget);
+        expect(find.text('Vista Pasajero'), findsOneWidget);
+        expect(find.text('Añadir miembro'), findsOneWidget);
+
+        // Switch down to Vista Pasajero preview.
+        final passengerSegment =
+            find.byKey(const ValueKey('view_role_passenger'));
+        await tester.ensureVisible(passengerSegment);
+        await tester.tap(passengerSegment);
+        await tester.pumpAndSettle();
+
+        final driverContainer = ProviderScope.containerOf(
+          tester.element(find.byType(SettingsScreen)),
+        );
+        expect(
+          driverContainer.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+        expect(
+          driverEnv.store.activeViewRoleOverride,
+          ActiveViewRole.passenger,
+        );
+        expect(find.text('Vista de pasajero · Solo lectura'), findsOneWidget);
+        expect(find.text('Añadir miembro'), findsNothing);
+
+        // Switch back to Vista Conductor.
+        final driverSegment = find.byKey(const ValueKey('view_role_driver'));
+        await tester.ensureVisible(driverSegment);
+        await tester.tap(driverSegment);
+        await tester.pumpAndSettle();
+
+        expect(
+          driverContainer.read(effectiveViewRoleProvider),
+          ActiveViewRole.driver,
+        );
+        expect(
+          driverEnv.store.activeViewRoleOverride,
+          ActiveViewRole.driver,
+        );
+        expect(find.text('Vista de pasajero · Solo lectura'), findsNothing);
+        expect(find.text('Añadir miembro'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'StationSearchSheet keeps Torrejón/Alcalá corridor average on _AverageStationTile when Toda la provincia de Madrid is enabled',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final fuelService = _FakeFuelPriceService();
+        addTearDown(groupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: groupRepo,
+          fuelService: fuelService,
+        );
+
+        final searchBtn = find.text('Buscar gasolinera en Torrejón / Alcalá');
+        await tester.ensureVisible(searchBtn);
+        await tester.tap(searchBtn);
+        await tester.pumpAndSettle();
+
+        final avgOption = find.byKey(const ValueKey('station_average_option'));
+        final avgPriceText = find.descendant(
+          of: avgOption,
+          matching: find.byKey(const ValueKey('station_average_price')),
+        );
+
+        // Corridor mean of (1.549 + 1.489 + 1.519) / 3 = 1.519 €/L.
+        expect(
+          tester.widget<Text>(avgPriceText).data,
+          '1,519 €/L',
+        );
+
+        // Toggle "Toda la provincia de Madrid" -> Costco Getafe (1.399 €/L) loads,
+        // whose province-wide overallAveragePrice would be 1.489 €/L, yet the
+        // corridor tile still displays 1,519 €/L.
+        await tester.tap(find.byKey(const ValueKey('all_madrid_toggle')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Costco Getafe'), findsOneWidget);
+        expect(
+          tester.widget<Text>(avgPriceText).data,
+          '1,519 €/L',
+        );
+
+        // Close and re-open with initial corridor failure followed by ALL toggle:
+        // _extractCorridorAverage still extracts 1,519 €/L from ALL results
+        // without including Getafe.
+        await tester.tap(find.byTooltip('Cerrar'));
+        await tester.pumpAndSettle();
+
+        final retryGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final retryFuelService = _FakeFuelPriceService();
+        addTearDown(retryGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: retryGroupRepo,
+          fuelService: retryFuelService,
+        );
+
+        retryFuelService.failCorridor = true;
+        final retrySearchBtn =
+            find.text('Buscar gasolinera en Torrejón / Alcalá');
+        await tester.ensureVisible(retrySearchBtn);
+        await tester.tap(retrySearchBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Reintentar'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('all_madrid_toggle')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Costco Getafe'), findsOneWidget);
+        final retryAvgPriceText = find.descendant(
+          of: find.byKey(const ValueKey('station_average_option')),
+          matching: find.byKey(const ValueKey('station_average_price')),
+        );
+        expect(
+          tester.widget<Text>(retryAvgPriceText).data,
+          '1,519 €/L',
+        );
       },
     );
   });

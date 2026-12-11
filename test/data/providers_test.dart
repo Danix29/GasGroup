@@ -567,5 +567,63 @@ void main() {
       container.read(selectedYearMonthProvider.notifier).stepMonths(1);
       expect(container.read(selectedYearMonthProvider), '2026-01');
     });
+
+    test(
+      'effectiveViewRoleProvider never escalates a non-driver to driver via activeViewRoleOverrideProvider',
+      () async {
+        final store = await createPrefsStore();
+        await store.setActiveGroupId(groupId);
+        await store.setActiveMemberId(anaId);
+
+        final groupRepo = _MockGroupRepository();
+        when(() => groupRepo.watchGroup(groupId))
+            .thenAnswer((_) => Stream.value(sampleGroup));
+        when(() => groupRepo.watchMembers(groupId))
+            .thenAnswer((_) => Stream.value(sampleMembers));
+
+        final container = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(store),
+            groupRepositoryProvider.overrideWithValue(groupRepo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final memberSub = container.listen(groupMembersProvider, (_, _) {});
+        addTearDown(memberSub.close);
+        await container.read(groupMembersProvider.future);
+
+        expect(container.read(activeMemberProvider)?.id, anaId);
+        expect(container.read(activeMemberProvider)?.isDriver, isFalse);
+        expect(
+          container.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+
+        // Attempting to force a driver override while logged in as passenger is ignored.
+        await container
+            .read(activeViewRoleOverrideProvider.notifier)
+            .setRoleOverride(ActiveViewRole.driver);
+        expect(container.read(activeViewRoleOverrideProvider), isNull);
+        expect(store.activeViewRoleOverride, isNull);
+        expect(
+          container.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+
+        // Even if a stale/forged driver override exists in LocalPrefsStore,
+        // effectiveViewRoleProvider still constrains non-drivers to passenger.
+        await store.setActiveViewRoleOverride(ActiveViewRole.driver);
+        container.invalidate(activeViewRoleOverrideProvider);
+        expect(
+          container.read(activeViewRoleOverrideProvider),
+          ActiveViewRole.driver,
+        );
+        expect(
+          container.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+      },
+    );
   });
 }

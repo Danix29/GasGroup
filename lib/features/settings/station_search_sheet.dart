@@ -60,7 +60,7 @@ String _normalizeSearchText(String input) {
     'ñ': 'n',
   };
 
-  final lower = input.trim().toLowerCase();
+  final lower = input.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
   final buffer = StringBuffer();
   for (var i = 0; i < lower.length; i++) {
     final ch = lower[i];
@@ -91,9 +91,15 @@ class StationSearchSheet extends ConsumerStatefulWidget {
 }
 
 class _StationSearchSheetState extends ConsumerState<StationSearchSheet> {
+  static const Set<String> _corridorMunicipalityKeys = {
+    'torrejon de ardoz',
+    'alcala de henares',
+  };
+
   final TextEditingController _searchController = TextEditingController();
   bool _includeAllMadrid = false;
   String _query = '';
+  double? _corridorAveragePrice;
   late Future<FuelFetchResult> _fetchFuture;
 
   @override
@@ -103,19 +109,63 @@ class _StationSearchSheetState extends ConsumerState<StationSearchSheet> {
   }
 
   @override
+  void didUpdateWidget(covariant StationSearchSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.group.fuelType != widget.group.fuelType) {
+      _corridorAveragePrice = null;
+      _fetchFuture = _loadStations();
+    }
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<FuelFetchResult> _loadStations() {
-    return ref.read(fuelPriceServiceProvider).fetchMadridStations(
+  double? _extractCorridorAverage(FuelFetchResult result) {
+    final corridorStations = result.stations.where((station) {
+      return _corridorMunicipalityKeys.contains(
+        _normalizeSearchText(station.municipality),
+      );
+    }).toList(growable: false);
+
+    if (corridorStations.isNotEmpty) {
+      final sum = corridorStations.fold<double>(0.0, (acc, s) => acc + s.price);
+      return sum / corridorStations.length;
+    }
+
+    final matchingAverages = <double>[];
+    for (final entry in result.municipalityAverages.entries) {
+      if (_corridorMunicipalityKeys.contains(_normalizeSearchText(entry.key))) {
+        matchingAverages.add(entry.value);
+      }
+    }
+    if (matchingAverages.isNotEmpty) {
+      final sum = matchingAverages.fold<double>(0.0, (acc, v) => acc + v);
+      return sum / matchingAverages.length;
+    }
+
+    return null;
+  }
+
+  Future<FuelFetchResult> _loadStations() async {
+    final isAllMadrid = _includeAllMadrid;
+    final result = await ref.read(fuelPriceServiceProvider).fetchMadridStations(
           fuelType: widget.group.fuelType,
-          municipalities: _includeAllMadrid
+          municipalities: isAllMadrid
               ? StationSearchSheet.allMadridMunicipalities
               : StationSearchSheet.defaultMunicipalities,
           selectedStationId: widget.group.stationId,
         );
+    if (!isAllMadrid && mounted) {
+      final corridorAverage =
+          result.overallAveragePrice ?? _extractCorridorAverage(result);
+      if (corridorAverage != null && corridorAverage != _corridorAveragePrice) {
+        setState(() => _corridorAveragePrice = corridorAverage);
+      }
+    }
+    return result;
   }
 
   void _reload({bool? includeAllMadrid}) {
@@ -257,7 +307,14 @@ class _StationSearchSheetState extends ConsumerState<StationSearchSheet> {
               FutureBuilder<FuelFetchResult>(
                 future: _fetchFuture,
                 builder: (context, snapshot) {
-                  final avgPrice = snapshot.data?.overallAveragePrice;
+                  final data = snapshot.data;
+                  final avgPrice = _corridorAveragePrice ??
+                      (data == null
+                          ? null
+                          : (_includeAllMadrid
+                              ? _extractCorridorAverage(data)
+                              : (data.overallAveragePrice ??
+                                  _extractCorridorAverage(data))));
                   return _AverageStationTile(
                     selected: isUsingAverage,
                     averagePrice: avgPrice,
@@ -445,6 +502,7 @@ class _AverageStationTile extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   CurrencyFormat.pricePerLiter(averagePrice!),
+                  key: const ValueKey('station_average_price'),
                   style: theme.textTheme.labelLarge?.copyWith(
                     fontWeight: FontWeight.w800,
                     color: colorScheme.primary,

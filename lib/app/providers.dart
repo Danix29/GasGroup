@@ -161,6 +161,10 @@ class ActiveViewRoleOverrideNotifier extends Notifier<ActiveViewRole?> {
   }
 
   Future<void> setRoleOverride(ActiveViewRole? role) async {
+    if (role == ActiveViewRole.driver &&
+        ref.read(activeMemberProvider)?.isDriver != true) {
+      return;
+    }
     state = role;
     await ref.read(localPrefsStoreProvider).setActiveViewRoleOverride(role);
   }
@@ -339,16 +343,16 @@ final activeMemberProvider = Provider<Member?>((ref) {
   return null;
 });
 
-/// Effective UI view role (local override if set, otherwise active member's role).
+/// Effective UI view role (drivers may override down to passenger; non-drivers
+/// are always constrained to [ActiveViewRole.passenger]).
 final effectiveViewRoleProvider = Provider<ActiveViewRole>((ref) {
-  final override = ref.watch(activeViewRoleOverrideProvider);
-  if (override != null) return override;
-
   final member = ref.watch(activeMemberProvider);
-  if (member != null) {
-    return member.isDriver ? ActiveViewRole.driver : ActiveViewRole.passenger;
+  if (member == null || !member.isDriver) {
+    return ActiveViewRole.passenger;
   }
-  return ActiveViewRole.passenger;
+
+  final override = ref.watch(activeViewRoleOverrideProvider);
+  return override ?? ActiveViewRole.driver;
 });
 
 /// Live stream of trips for a specific `YYYY-MM` month.

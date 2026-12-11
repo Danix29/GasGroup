@@ -120,6 +120,13 @@ class EdgeFuelPriceService implements FuelPriceService {
   final http.Client _httpClient;
   final Duration _timeout;
 
+  static bool _isProvinceWideQuery(List<String> municipalities) {
+    return municipalities.any((m) {
+      final normalized = m.trim().toUpperCase();
+      return normalized == 'ALL' || normalized == '*';
+    });
+  }
+
   @override
   Future<FuelFetchResult> fetchMadridStations({
     required FuelType fuelType,
@@ -129,8 +136,9 @@ class EdgeFuelPriceService implements FuelPriceService {
     ],
     String? selectedStationId,
   }) async {
+    final isProvinceWide = _isProvinceWideQuery(municipalities);
     if (_supabaseUrl.isEmpty) {
-      return _loadFromCacheOrThrow();
+      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
     }
 
     final queryParams = <String, String>{
@@ -158,20 +166,31 @@ class EdgeFuelPriceService implements FuelPriceService {
 
       if (response.statusCode == 200) {
         final parsed = _parsePayload(response.body, isFromCache: false);
-        await _prefsStore.saveCachedFuelPayload(
-          response.body,
-          parsed.fetchedAt,
-        );
+        if (!isProvinceWide) {
+          await _prefsStore.saveCachedFuelPayload(
+            response.body,
+            parsed.fetchedAt,
+          );
+        }
         return parsed;
       }
     } on FuelPriceUnavailableException {
       rethrow;
     } on Exception {
-      return _loadFromCacheOrThrow();
+      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
     } on TypeError {
-      return _loadFromCacheOrThrow();
+      return _fallbackOrThrow(isProvinceWide: isProvinceWide);
     }
 
+    return _fallbackOrThrow(isProvinceWide: isProvinceWide);
+  }
+
+  FuelFetchResult _fallbackOrThrow({required bool isProvinceWide}) {
+    if (isProvinceWide) {
+      throw const FuelPriceUnavailableException(
+        'No se pudieron obtener las gasolineras de toda la provincia sin conexión.',
+      );
+    }
     return _loadFromCacheOrThrow();
   }
 

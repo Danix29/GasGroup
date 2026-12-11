@@ -18,6 +18,7 @@ class ThemePickerSection extends ConsumerWidget {
     final effectiveRole = ref.watch(effectiveViewRoleProvider);
     final activeMember = ref.watch(activeMemberProvider);
     final roleOverride = ref.watch(activeViewRoleOverrideProvider);
+    final canToggleRole = activeMember?.isDriver == true;
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -192,7 +193,7 @@ class ThemePickerSection extends ConsumerWidget {
                     ),
                   ),
                 ),
-                if (roleOverride != null && activeMember != null)
+                if (canToggleRole && roleOverride != null)
                   TextButton(
                     onPressed: () => ref
                         .read(activeViewRoleOverrideProvider.notifier)
@@ -209,44 +210,91 @@ class ThemePickerSection extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 6),
-            SegmentedButton<ActiveViewRole>(
-              showSelectedIcon: false,
-              style: SegmentedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-              ),
-              segments: [
-                for (final role in ActiveViewRole.values)
-                  ButtonSegment<ActiveViewRole>(
-                    value: role,
-                    icon: Icon(
-                      role == ActiveViewRole.driver
-                          ? Icons.directions_car_rounded
-                          : Icons.person_outline_rounded,
-                      size: 18,
-                    ),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
+            if (canToggleRole)
+              SegmentedButton<ActiveViewRole>(
+                showSelectedIcon: false,
+                style: SegmentedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                segments: [
+                  for (final role in ActiveViewRole.values)
+                    ButtonSegment<ActiveViewRole>(
+                      value: role,
+                      icon: Icon(
                         role == ActiveViewRole.driver
-                            ? 'Vista Conductor'
-                            : 'Vista Pasajero',
-                        key: ValueKey('view_role_${role.key}'),
-                        maxLines: 1,
-                        softWrap: false,
+                            ? Icons.directions_car_rounded
+                            : Icons.person_outline_rounded,
+                        size: 18,
+                      ),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          role == ActiveViewRole.driver
+                              ? 'Vista Conductor'
+                              : 'Vista Pasajero',
+                          key: ValueKey('view_role_${role.key}'),
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
                       ),
                     ),
-                  ),
-              ],
-              selected: {effectiveRole},
-              onSelectionChanged: (selection) {
-                if (selection.isNotEmpty) {
-                  ref
-                      .read(activeViewRoleOverrideProvider.notifier)
-                      .setRoleOverride(selection.first);
-                }
-              },
-            ),
+                ],
+                selected: {effectiveRole},
+                onSelectionChanged: (selection) {
+                  if (selection.isNotEmpty) {
+                    ref
+                        .read(activeViewRoleOverrideProvider.notifier)
+                        .setRoleOverride(selection.first);
+                  }
+                },
+              )
+            else
+              Container(
+                key: const ValueKey('readonly_passenger_view_badge'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: ext.subtleBorderColor),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.person_outline_rounded,
+                      size: 18,
+                      color: colorScheme.tertiary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Vista Pasajero',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.tertiary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Solo lectura',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colorScheme.tertiary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             const SizedBox(height: 8),
             Text(
               effectiveRole == ActiveViewRole.driver

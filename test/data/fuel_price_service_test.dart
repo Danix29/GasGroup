@@ -272,5 +272,133 @@ void main() {
         );
       },
     );
+
+    test(
+      'ALL-province fetch on HTTP 200 does not overwrite corridor LocalPrefsStore cache',
+      () async {
+        final client = _MockHttpClient();
+        final corridorCachedAt = DateTime.utc(2026, 12, 11, 8, 15);
+        final corridorCachedJson = buildSamplePayload(
+          fetchedAt: corridorCachedAt.toIso8601String(),
+          price1: 1.455,
+          price2: 1.495,
+        );
+        final prefsStore = await createPrefsStore();
+        await prefsStore.saveCachedFuelPayload(
+          corridorCachedJson,
+          corridorCachedAt,
+        );
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        final provincePayload = jsonEncode({
+          'fetchedAt': '2026-12-11T11:00:00.000Z',
+          'cached': false,
+          'stations': [
+            {
+              'stationId': '3001',
+              'name': 'COSTCO GETAFE',
+              'address': 'C/ Agustín de Betancourt 17',
+              'municipality': 'GETAFE',
+              'price': 1.389,
+              'schedule': 'L-S: 07:00-22:00',
+            },
+            {
+              'stationId': '1001',
+              'name': 'PLENOIL TORREJÓN',
+              'address': 'Av. de la Constitución 12',
+              'municipality': 'Torrejón de Ardoz',
+              'price': 1.489,
+              'schedule': 'L-D: 24H',
+            },
+          ],
+          'municipalityAverages': {
+            'GETAFE': 1.389,
+            'TORREJÓN DE ARDOZ': 1.489,
+          },
+        });
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response(provincePayload, 200));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+          municipalities: const ['ALL'],
+        );
+
+        expect(result.isFromCache, isFalse);
+        expect(result.stations, hasLength(2));
+        expect(result.findStation('3001')?.name, 'COSTCO GETAFE');
+        expect(prefsStore.cachedFuelPayloadJson, corridorCachedJson);
+        expect(prefsStore.cachedFuelFetchedAt, corridorCachedAt);
+
+        final wildcardResult = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+          municipalities: const ['*'],
+        );
+        expect(wildcardResult.stations, hasLength(2));
+        expect(prefsStore.cachedFuelPayloadJson, corridorCachedJson);
+      },
+    );
+
+    test(
+      'ALL-province fetch throws FuelPriceUnavailableException on error instead of falling back to corridor cache',
+      () async {
+        final client = _MockHttpClient();
+        final corridorCachedAt = DateTime.utc(2026, 12, 11, 8, 15);
+        final corridorCachedJson = buildSamplePayload(
+          fetchedAt: corridorCachedAt.toIso8601String(),
+          price1: 1.455,
+          price2: 1.495,
+        );
+        final prefsStore = await createPrefsStore();
+        await prefsStore.saveCachedFuelPayload(
+          corridorCachedJson,
+          corridorCachedAt,
+        );
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: supabaseUrl,
+          supabaseAnonKey: supabaseAnonKey,
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenThrow(http.ClientException('Network unreachable'));
+
+        await expectLater(
+          () => service.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            municipalities: const ['ALL'],
+          ),
+          throwsA(isA<FuelPriceUnavailableException>()),
+        );
+
+        await expectLater(
+          () => service.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            municipalities: const ['*'],
+          ),
+          throwsA(isA<FuelPriceUnavailableException>()),
+        );
+
+        // Corridor offline fallback remains intact and untouched.
+        final corridorFallback = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+        );
+        expect(corridorFallback.isFromCache, isTrue);
+        expect(corridorFallback.stations, hasLength(2));
+        expect(corridorFallback.stations.first.price, 1.455);
+        expect(prefsStore.cachedFuelPayloadJson, corridorCachedJson);
+      },
+    );
   });
 }
