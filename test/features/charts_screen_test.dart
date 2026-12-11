@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -160,6 +161,7 @@ class _FakeSettlementRepository implements SettlementRepository {
     List<MonthlySettlement> initialSettlements = const [],
     Set<String> initialClosedMonths = const {},
     List<FuelPriceSnapshot> fuelHistory = const [],
+    this.filterByLimitDays = false,
   })  : _settlements = List<MonthlySettlement>.from(initialSettlements),
         _closedMonths = Set<String>.from(initialClosedMonths),
         _fuelHistory = List<FuelPriceSnapshot>.from(fuelHistory);
@@ -167,6 +169,10 @@ class _FakeSettlementRepository implements SettlementRepository {
   final List<MonthlySettlement> _settlements;
   final Set<String> _closedMonths;
   final List<FuelPriceSnapshot> _fuelHistory;
+  final bool filterByLimitDays;
+
+  final List<({String stationId, FuelType fuelType, int limitDays})>
+      fetchFuelHistoryCalls = [];
 
   final Map<String, StreamController<List<MonthlySettlement>>>
       _settlementControllers = {};
@@ -305,9 +311,25 @@ class _FakeSettlementRepository implements SettlementRepository {
     required FuelType fuelType,
     int limitDays = 90,
   }) async {
-    return _fuelHistory
-        .where((s) => s.stationId == stationId && s.fuelType == fuelType)
-        .toList(growable: false);
+    fetchFuelHistoryCalls.add((
+      stationId: stationId,
+      fuelType: fuelType,
+      limitDays: limitDays,
+    ));
+    final nowUtc = DateTime.now().toUtc();
+    final cutoff = nowUtc.subtract(Duration(days: limitDays));
+    final cutoffDay = DateTime.utc(cutoff.year, cutoff.month, cutoff.day);
+
+    return _fuelHistory.where((s) {
+      if (s.stationId != stationId || s.fuelType != fuelType) return false;
+      if (!filterByLimitDays) return true;
+      final recordedDay = DateTime.utc(
+        s.recordedDate.year,
+        s.recordedDate.month,
+        s.recordedDate.day,
+      );
+      return !recordedDay.isBefore(cutoffDay);
+    }).toList(growable: false);
   }
 }
 
@@ -998,6 +1020,352 @@ void main() {
         expect(settlementRepo.setMonthClosedCalls, hasLength(1));
         expect(settlementRepo.setMonthClosedCalls.single.closed, isFalse);
         expect(find.text('Cerrar mes'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      '3 meses fuel history lookback reaches start of 3-month window for past months and Todo el curso covers earliest trip',
+      (tester) async {
+        final today = normalizeCalendarDate(DateTime.now());
+        final targetMonthDate = DateTime(today.year, today.month - 2, 1);
+        final targetYearMonth = formatYearMonth(targetMonthDate);
+        final windowStart =
+            DateTime(targetMonthDate.year, targetMonthDate.month - 2, 1);
+        final ancientDate = DateTime(today.year - 1, today.month - 2, 5);
+
+        final utcToday = DateTime.utc(today.year, today.month, today.day);
+        final utcWindowStart = DateTime.utc(
+          windowStart.year,
+          windowStart.month,
+          windowStart.day,
+        );
+        final utcAncientDate = DateTime.utc(
+          ancientDate.year,
+          ancientDate.month,
+          ancientDate.day,
+        );
+        final expectedThreeMonthMinDays =
+            utcToday.difference(utcWindowStart).inDays + 2;
+        final expectedAllTimeMinDays =
+            utcToday.difference(utcAncientDate).inDays + 2;
+
+        final targetMonthTrip = Trip(
+          id: 'trip-target-month',
+          groupId: groupId,
+          tripDate: DateTime(targetMonthDate.year, targetMonthDate.month, 10),
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.410,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 6.00,
+          participants: const [
+            TripParticipant(
+              id: 'tp-tm-1',
+              tripId: 'trip-target-month',
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 3.00,
+            ),
+            TripParticipant(
+              id: 'tp-tm-2',
+              tripId: 'trip-target-month',
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 3.00,
+            ),
+          ],
+        );
+
+        final ancientTrip = Trip(
+          id: 'trip-ancient',
+          groupId: groupId,
+          tripDate: ancientDate,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.299,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 6.00,
+          participants: const [
+            TripParticipant(
+              id: 'tp-anc-1',
+              tripId: 'trip-ancient',
+              memberId: driverId,
+              leg: TripLeg.both,
+              shareAmount: 3.00,
+            ),
+            TripParticipant(
+              id: 'tp-anc-2',
+              tripId: 'trip-ancient',
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 3.00,
+            ),
+          ],
+        );
+
+        final settlementRepo = _FakeSettlementRepository(
+          filterByLimitDays: true,
+          fuelHistory: [
+            FuelPriceSnapshot(
+              stationId: '1001',
+              fuelType: FuelType.gasolina95,
+              price: 1.299,
+              recordedDate: ancientDate,
+            ),
+            FuelPriceSnapshot(
+              stationId: '1001',
+              fuelType: FuelType.gasolina95,
+              price: 1.345,
+              recordedDate: windowStart,
+            ),
+            FuelPriceSnapshot(
+              stationId: '1001',
+              fuelType: FuelType.gasolina95,
+              price: 1.410,
+              recordedDate: DateTime(
+                targetMonthDate.year,
+                targetMonthDate.month,
+                15,
+              ),
+            ),
+          ],
+        );
+        addTearDown(settlementRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildChartsTestApp(
+            group: baseGroup,
+            members: sampleMembers,
+            tripRepo: _FakeTripRepository(
+              initialTrips: [ancientTrip, targetMonthTrip],
+            ),
+            settlementRepo: settlementRepo,
+            initialYearMonth: targetYearMonth,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to "3 meses" while viewing a past month (e.g. 2026-10).
+        await tester.tap(find.text('3 meses'));
+        await tester.pumpAndSettle();
+
+        expect(settlementRepo.fetchFuelHistoryCalls, isNotEmpty);
+        final threeMonthCall = settlementRepo.fetchFuelHistoryCalls.last;
+        expect(threeMonthCall.limitDays, greaterThan(90));
+        expect(
+          threeMonthCall.limitDays,
+          greaterThanOrEqualTo(expectedThreeMonthMinDays),
+        );
+        // Snapshot at the start of the 3-month window (e.g. 2026-08-01) is included.
+        expect(find.textContaining('1,345 €/L'), findsOneWidget);
+
+        // Switch to "Todo el curso" and verify lookback reaches >365-day earliest trip.
+        await tester.tap(find.text('Todo el curso'));
+        await tester.pumpAndSettle();
+
+        final allTimeCall = settlementRepo.fetchFuelHistoryCalls.last;
+        expect(
+          allTimeCall.limitDays,
+          greaterThanOrEqualTo(expectedAllTimeMinDays),
+        );
+        expect(allTimeCall.limitDays, greaterThan(365));
+        expect(find.textContaining('1,299 €/L'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'AttendanceChart keeps touched donut section radius inside its SizedBox bounds',
+      (tester) async {
+        final theme = ThemeEngine.buildTheme(
+          colorTheme: AppColorTheme.minimal,
+          displayMode: AppDisplayMode.light,
+          platformBrightness: Brightness.light,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: AttendanceChart(
+                  allMembers: sampleMembers,
+                  periodTrips: [decTrip1, decTrip2],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final pieFinder = find.byType(PieChart);
+        expect(pieFinder, findsOneWidget);
+
+        final sizedBoxFinder = find.ancestor(
+          of: pieFinder,
+          matching: find.byType(SizedBox),
+        );
+        final donutBox = tester.widget<SizedBox>(sizedBoxFinder.first);
+        final boxWidth = donutBox.width!;
+        final boxHeight = donutBox.height!;
+        expect(boxWidth, greaterThanOrEqualTo(160));
+        expect(boxHeight, boxWidth);
+
+        final initialPie = tester.widget<PieChart>(pieFinder);
+        final initialMaxOuter = initialPie.data.centerSpaceRadius +
+            initialPie.data.sections
+                .map((s) => s.radius)
+                .reduce((a, b) => a > b ? a : b);
+        expect(initialMaxOuter, lessThan(boxWidth / 2));
+
+        // Press down on the donut ring so PieTouchData activates _touchedIndex.
+        final center = tester.getCenter(pieFinder);
+        final ringRadius = initialPie.data.centerSpaceRadius +
+            (initialPie.data.sections.first.radius / 2);
+        final gesture = await tester.startGesture(
+          center + Offset(ringRadius, 0),
+        );
+        await tester.pump();
+
+        final touchedPie = tester.widget<PieChart>(pieFinder);
+        final radii = touchedPie.data.sections.map((s) => s.radius).toList();
+        final maxTouchedRadius = radii.reduce((a, b) => a > b ? a : b);
+        final minUntouchedRadius = radii.reduce((a, b) => a < b ? a : b);
+        expect(maxTouchedRadius, greaterThan(minUntouchedRadius));
+
+        final touchedMaxOuter =
+            touchedPie.data.centerSpaceRadius + maxTouchedRadius;
+        expect(touchedMaxOuter, lessThanOrEqualTo(boxWidth / 2 - 4));
+        expect(touchedMaxOuter, lessThanOrEqualTo(boxHeight / 2 - 4));
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'MonthlyTrendChart renders 12-month dataset on 360x780 viewport without overflow or x-axis label collisions',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        // Span 12 months across two calendar years (Feb 2026 .. Jan 2027)
+        // to stress the longest multi-year labels ("Feb 26" .. "Ene 27").
+        final twelveMonthTrips = <Trip>[
+          for (var i = 0; i < 12; i++)
+            Trip(
+              id: 'trip-12m-$i',
+              groupId: groupId,
+              tripDate: DateTime(2026, 2 + i, 12),
+              mode: TripMode.roundTrip,
+              distanceKm: 24.0,
+              fuelPricePerL: 1.45,
+              fuelSourceLabel: 'Plenoil Torrejón',
+              totalCost: 8.0 + i,
+              participants: [
+                TripParticipant(
+                  id: 'tp-12m-$i-1',
+                  tripId: 'trip-12m-$i',
+                  memberId: driverId,
+                  leg: TripLeg.both,
+                  shareAmount: (8.0 + i) / 2,
+                ),
+                TripParticipant(
+                  id: 'tp-12m-$i-2',
+                  tripId: 'trip-12m-$i',
+                  memberId: anaId,
+                  leg: TripLeg.both,
+                  shareAmount: (8.0 + i) / 2,
+                ),
+              ],
+            ),
+        ];
+
+        final settlementRepo = _FakeSettlementRepository();
+        addTearDown(settlementRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildChartsTestApp(
+            group: baseGroup,
+            members: sampleMembers,
+            tripRepo: _FakeTripRepository(initialTrips: twelveMonthTrips),
+            settlementRepo: settlementRepo,
+            initialYearMonth: '2027-01',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Todo el curso'));
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+
+        final trendFinder = find.byType(MonthlyTrendChart);
+        expect(
+          find.descendant(of: trendFinder, matching: find.text('12 meses')),
+          findsOneWidget,
+        );
+
+        final barChartFinder = find.descendant(
+          of: trendFinder,
+          matching: find.byType(BarChart),
+        );
+        final barChart = tester.widget<BarChart>(barChartFinder);
+        expect(barChart.data.barGroups, hasLength(12));
+        for (final group in barChart.data.barGroups) {
+          expect(group.barsSpace, 2.0);
+          for (final rod in group.barRods) {
+            expect(rod.width, 6.0);
+          }
+        }
+
+        // First & last x-axis labels are visible; intermediate labels are skipped.
+        expect(
+          find.descendant(of: barChartFinder, matching: find.text('Feb 26')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: barChartFinder, matching: find.text('Ene 27')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: barChartFinder, matching: find.text('Mar 26')),
+          findsNothing,
+        );
+
+        // All rendered SideTitleWidgets in MonthlyTrendChart use fitInside and
+        // bottom-axis labels neither collide horizontally nor clip outside chart bounds.
+        final bottomAxisLabels = <Rect>[];
+        final chartBox = tester.getRect(barChartFinder);
+        for (final element
+            in find.descendant(of: barChartFinder, matching: find.byType(SideTitleWidget)).evaluate()) {
+          final sideTitle = element.widget as SideTitleWidget;
+          if (sideTitle.meta.axisSide == AxisSide.bottom) {
+            expect(sideTitle.fitInside.enabled, isTrue);
+            final textFinder = find.descendant(
+              of: find.byWidget(sideTitle),
+              matching: find.byType(Text),
+            );
+            if (textFinder.evaluate().isNotEmpty) {
+              bottomAxisLabels.add(tester.getRect(textFinder.first));
+            }
+          }
+        }
+
+        expect(bottomAxisLabels.length, inInclusiveRange(3, 5));
+        bottomAxisLabels.sort((a, b) => a.left.compareTo(b.left));
+        for (var i = 0; i < bottomAxisLabels.length; i++) {
+          final rect = bottomAxisLabels[i];
+          expect(rect.left, greaterThanOrEqualTo(chartBox.left));
+          expect(rect.right, lessThanOrEqualTo(chartBox.right));
+          if (i > 0) {
+            expect(
+              bottomAxisLabels[i - 1].right,
+              lessThan(rect.left),
+            );
+          }
+        }
       },
     );
   });

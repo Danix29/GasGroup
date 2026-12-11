@@ -17,8 +17,8 @@ import 'settlement_panel.dart';
 
 /// Selectable time horizon for the 4 analytics charts on [ChartsScreen].
 enum ChartPeriod {
-  currentMonth('Mes actual', 31),
-  lastThreeMonths('3 meses', 90),
+  currentMonth('Mes actual', 32),
+  lastThreeMonths('3 meses', 95),
   allTime('Todo el curso', 365);
 
   const ChartPeriod(this.label, this.fuelLimitDays);
@@ -88,6 +88,52 @@ List<Trip> _mergeAndFilterTrips({
     ..sort((a, b) => a.tripDate.compareTo(b.tripDate));
 }
 
+DateTime _earliestPeriodDate({
+  required DateTime monthStart,
+  required List<Trip> allTrips,
+  required List<Trip> monthTrips,
+}) {
+  var earliest = monthStart;
+  for (final trip in allTrips) {
+    final day = normalizeCalendarDate(trip.tripDate);
+    if (day.isBefore(earliest)) earliest = day;
+  }
+  for (final trip in monthTrips) {
+    final day = normalizeCalendarDate(trip.tripDate);
+    if (day.isBefore(earliest)) earliest = day;
+  }
+  return earliest;
+}
+
+int _computeFuelLookbackDays({
+  required ChartPeriod period,
+  required int year,
+  required int month,
+  required DateTime today,
+  required List<Trip> allTrips,
+  required List<Trip> monthTrips,
+}) {
+  final monthStart = DateTime(year, month, 1);
+  final periodStart = switch (period) {
+    ChartPeriod.currentMonth => monthStart,
+    ChartPeriod.lastThreeMonths => DateTime(year, month - 2, 1),
+    ChartPeriod.allTime => _earliestPeriodDate(
+        monthStart: monthStart,
+        allTrips: allTrips,
+        monthTrips: monthTrips,
+      ),
+  };
+
+  final utcToday = DateTime.utc(today.year, today.month, today.day);
+  final utcPeriodStart =
+      DateTime.utc(periodStart.year, periodStart.month, periodStart.day);
+  final lookbackToPeriodStart = utcToday.isAfter(utcPeriodStart)
+      ? utcToday.difference(utcPeriodStart).inDays + 2
+      : 0;
+
+  return math.max(period.fuelLimitDays, lookbackToPeriodStart);
+}
+
 List<FuelPriceSnapshot> _filterFuelSnapshots({
   required List<FuelPriceSnapshot> snapshots,
   required ChartPeriod period,
@@ -142,16 +188,18 @@ class _ChartsScreenState extends ConsumerState<ChartsScreen> {
     final allTrips = allTripsAsync.value ?? const <Trip>[];
     final monthTrips = monthTripsAsync.value ?? const <Trip>[];
 
-    final monthStart = DateTime(year, month, 1);
-    final lookbackToMonthStart =
-        today.isAfter(monthStart) ? today.difference(monthStart).inDays + 2 : 0;
+    final fuelLimitDays = _computeFuelLookbackDays(
+      period: _period,
+      year: year,
+      month: month,
+      today: today,
+      allTrips: allTrips,
+      monthTrips: monthTrips,
+    );
     final fuelArgs = (
       stationId: group?.stationId ?? '',
       fuelType: group?.fuelType ?? FuelType.gasolina95,
-      limitDays: math.min(
-        730,
-        math.max(_period.fuelLimitDays, lookbackToMonthStart),
-      ),
+      limitDays: fuelLimitDays,
     );
     final fuelHistoryAsync = ref.watch(fuelHistoryProvider(fuelArgs));
 

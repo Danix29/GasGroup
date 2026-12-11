@@ -35,6 +35,11 @@ class AttendanceChart extends StatefulWidget {
 }
 
 class _AttendanceChartState extends State<AttendanceChart> {
+  static const double _donutBoxSize = 164;
+  static const double _centerSpaceRadius = 36;
+  static const double _sectionRadius = 33;
+  static const double _touchedSectionRadius = 40;
+
   int _touchedIndex = -1;
 
   @override
@@ -110,14 +115,14 @@ class _AttendanceChartState extends State<AttendanceChart> {
                 builder: (context, constraints) {
                   final useColumn = constraints.maxWidth < 340;
                   final donut = SizedBox(
-                    width: 152,
-                    height: 152,
+                    width: _donutBoxSize,
+                    height: _donutBoxSize,
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
                         PieChart(
                           PieChartData(
-                            centerSpaceRadius: 38,
+                            centerSpaceRadius: _centerSpaceRadius,
                             sectionsSpace: sliceEntries.length > 1 ? 2.5 : 0,
                             startDegreeOffset: -90,
                             pieTouchData: PieTouchData(
@@ -224,7 +229,7 @@ class _AttendanceChartState extends State<AttendanceChart> {
     return PieChartSectionData(
       value: entry.tripCount.toDouble(),
       color: color,
-      radius: isTouched ? 42 : 34,
+      radius: isTouched ? _touchedSectionRadius : _sectionRadius,
       showTitle: showPct,
       title: '${entry.percentage.round()}%',
       titleStyle: const TextStyle(

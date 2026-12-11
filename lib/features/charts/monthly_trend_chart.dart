@@ -196,7 +196,18 @@ class MonthlyTrendChart extends StatelessWidget {
     final yInterval = math.max(chartMaxY / 4, 0.5);
     final multiYear =
         buckets.map((b) => b.yearMonth.substring(0, 4)).toSet().length > 1;
-    final rodWidth = buckets.length <= 4 ? 14.0 : 9.0;
+    final rodWidth = switch (buckets.length) {
+      <= 4 => 14.0,
+      <= 7 => 9.0,
+      8 => 8.0,
+      _ => 6.0,
+    };
+    final barsSpace = switch (buckets.length) {
+      <= 7 => 4.0,
+      8 => 3.0,
+      _ => 2.0,
+    };
+    final rodCornerRadius = Radius.circular(rodWidth >= 9 ? 5 : 3);
 
     return BarChart(
       BarChartData(
@@ -247,8 +258,15 @@ class MonthlyTrendChart extends StatelessWidget {
               showTitles: true,
               reservedSize: 28,
               getTitlesWidget: (value, meta) {
-                final idx = value.toInt();
-                if (idx < 0 || idx >= buckets.length) {
+                final idx = value.round();
+                if ((value - idx).abs() > 0.05 ||
+                    idx < 0 ||
+                    idx >= buckets.length ||
+                    !_shouldShowBottomLabel(
+                      idx,
+                      buckets.length,
+                      multiYear: multiYear,
+                    )) {
                   return const SizedBox.shrink();
                 }
                 final label = _shortMonthLabel(
@@ -258,6 +276,7 @@ class MonthlyTrendChart extends StatelessWidget {
                 return SideTitleWidget(
                   meta: meta,
                   space: 6,
+                  fitInside: SideTitleFitInsideData.fromTitleMeta(meta),
                   child: Text(
                     label,
                     style: theme.textTheme.labelSmall?.copyWith(
@@ -296,22 +315,22 @@ class MonthlyTrendChart extends StatelessWidget {
           for (var i = 0; i < buckets.length; i++)
             BarChartGroupData(
               x: i,
-              barsSpace: 4,
+              barsSpace: barsSpace,
               barRods: [
                 BarChartRodData(
                   toY: buckets[i].totalSpend,
                   color: totalColor,
                   width: rodWidth,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(5),
+                  borderRadius: BorderRadius.vertical(
+                    top: rodCornerRadius,
                   ),
                 ),
                 BarChartRodData(
                   toY: buckets[i].avgCostPerTrip,
                   color: avgColor,
                   width: rodWidth,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(5),
+                  borderRadius: BorderRadius.vertical(
+                    top: rodCornerRadius,
                   ),
                 ),
               ],
@@ -319,6 +338,22 @@ class MonthlyTrendChart extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  bool _shouldShowBottomLabel(
+    int index,
+    int total, {
+    required bool multiYear,
+  }) {
+    if (total <= 6) return true;
+    final last = total - 1;
+    if (multiYear) {
+      return index == 0 || index == last || index == (last / 2).round();
+    }
+    return index == 0 ||
+        index == last ||
+        index == (last / 3).round() ||
+        index == (last * 2 / 3).round();
   }
 
   String _shortMonthLabel(String yearMonth, {required bool includeYear}) {
