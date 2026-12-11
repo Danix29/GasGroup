@@ -12,6 +12,7 @@ import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
+import 'package:gasgroup/features/calendar/calendar_screen.dart';
 import 'package:gasgroup/features/onboarding/onboarding_screen.dart';
 import 'package:gasgroup/features/today/today_screen.dart';
 import 'package:gasgroup/main.dart';
@@ -283,7 +284,7 @@ void main() {
 
       await tester.tap(find.text('Calendario'));
       await tester.pumpAndSettle();
-      expect(find.text('Calendario · Trayectos'), findsOneWidget);
+      expect(find.byType(CalendarScreen), findsOneWidget);
 
       await tester.tap(find.text('Gráficas'));
       await tester.pumpAndSettle();

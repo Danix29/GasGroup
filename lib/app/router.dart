@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/theme_models.dart';
+import '../features/calendar/calendar_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/today/today_screen.dart';
 import 'providers.dart';
@@ -120,11 +121,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: AppRoutes.calendar,
-                builder: (context, state) => const _TabPlaceholderScreen(
-                  title: 'Calendario · Trayectos',
-                  subtitle: 'Historial mensual por día y viajes especiales.',
-                  icon: Icons.calendar_month_rounded,
-                ),
+                builder: (context, state) => const CalendarScreen(),
               ),
             ],
           ),

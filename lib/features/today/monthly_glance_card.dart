@@ -245,10 +245,14 @@ class _FriendBalanceChip extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text(
-            '${balance.member.name}: ',
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              '${balance.member.name}: ',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
           Text(
