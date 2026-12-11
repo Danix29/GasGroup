@@ -14,6 +14,7 @@ import 'package:gasgroup/domain/models/settlement_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
 import 'package:gasgroup/features/calendar/calendar_screen.dart';
 import 'package:gasgroup/features/onboarding/onboarding_screen.dart';
+import 'package:gasgroup/features/settings/settings_screen.dart';
 import 'package:gasgroup/features/today/today_screen.dart';
 import 'package:gasgroup/main.dart';
 import 'package:material_ui/material_ui.dart';
@@ -292,6 +293,7 @@ void main() {
 
       await tester.tap(find.text('Ajustes'));
       await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsOneWidget);
       expect(find.text('Ajustes y Temas'), findsOneWidget);
     },
   );

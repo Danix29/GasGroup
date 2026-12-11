@@ -226,4 +226,15 @@ describe('normalizeMitecoStations', () => {
       'TORREJÓN DE ARDOZ': 1.504,
     });
   });
+
+  it('includes all valid Madrid province stations when municipalities includes ALL', () => {
+    const allResult = normalizeMitecoStations(
+      sampleStations,
+      ['ALL'],
+      'gasolina95',
+    );
+    assert.equal(allResult.stations.length, 5);
+    assert.equal(allResult.stations[0].stationId, '10001');
+    assert.equal(allResult.municipalityAverages.MADRID, 1.399);
+  });
 });

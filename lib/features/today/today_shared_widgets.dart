@@ -31,13 +31,26 @@ const List<String> _monthsShortEs = [
   'Dic',
 ];
 
-const List<({String key, IconData icon})> _avatarOptions = [
-  (key: 'directions_car', icon: Icons.directions_car_rounded),
-  (key: 'face', icon: Icons.face_rounded),
-  (key: 'school', icon: Icons.school_rounded),
-  (key: 'bolt', icon: Icons.bolt_rounded),
-  (key: 'star', icon: Icons.star_rounded),
-  (key: 'person', icon: Icons.person_rounded),
+/// Preset member badge hex colors shared across onboarding and member settings.
+const List<String> kMemberPresetColors = [
+  '#2563EB',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#8B5CF6',
+  '#06B6D4',
+  '#EF4444',
+  '#84CC16',
+];
+
+/// Preset member avatar icon options shared across onboarding and settings.
+const List<({String key, IconData icon, String label})> kMemberAvatarOptions = [
+  (key: 'directions_car', icon: Icons.directions_car_rounded, label: 'Coche'),
+  (key: 'face', icon: Icons.face_rounded, label: 'Cara'),
+  (key: 'school', icon: Icons.school_rounded, label: 'Uni'),
+  (key: 'bolt', icon: Icons.bolt_rounded, label: 'Rayo'),
+  (key: 'star', icon: Icons.star_rounded, label: 'Estrella'),
+  (key: 'person', icon: Icons.person_rounded, label: 'Persona'),
 ];
 
 /// Parses a `#RRGGBB` or `#AARRGGBB` hex color string with a safe [fallback].
@@ -55,7 +68,7 @@ Color parseMemberColor(String hex, Color fallback) {
 
 /// Resolves the Material icon matching a persisted `members.avatar_icon` key.
 IconData iconForMemberAvatar(String key) {
-  for (final option in _avatarOptions) {
+  for (final option in kMemberAvatarOptions) {
     if (option.key == key) return option.icon;
   }
   return Icons.person_rounded;

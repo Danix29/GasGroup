@@ -1,0 +1,85 @@
+name: Build and Verify GasGroup
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - feat/gasgroup-mvp
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17 for Android build
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter stable (3.x)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run test suite
+        run: flutter test
+
+      - name: Build Flutter Web PWA (iPhone / Safari)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          ARGS=()
+          if [ -n "${SUPABASE_URL:-}" ]; then
+            ARGS+=(--dart-define="SUPABASE_URL=${SUPABASE_URL}")
+          fi
+          if [ -n "${SUPABASE_ANON_KEY:-}" ]; then
+            ARGS+=(--dart-define="SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}")
+          fi
+          flutter build web --release "${ARGS[@]}"
+
+      - name: Build Android release APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          ARGS=()
+          if [ -n "${SUPABASE_URL:-}" ]; then
+            ARGS+=(--dart-define="SUPABASE_URL=${SUPABASE_URL}")
+          fi
+          if [ -n "${SUPABASE_ANON_KEY:-}" ]; then
+            ARGS+=(--dart-define="SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}")
+          fi
+          flutter build apk --release "${ARGS[@]}"
+
+      - name: Upload Web PWA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gasgroup-web
+          path: build/web
+          if-no-files-found: error
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gasgroup-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

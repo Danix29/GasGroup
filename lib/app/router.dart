@@ -8,6 +8,7 @@ import '../core/theme/theme_models.dart';
 import '../features/calendar/calendar_screen.dart';
 import '../features/charts/charts_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
+import '../features/settings/settings_screen.dart';
 import '../features/today/today_screen.dart';
 import 'providers.dart';
 
@@ -138,11 +139,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: AppRoutes.settings,
-                builder: (context, state) => const _TabPlaceholderScreen(
-                  title: 'Ajustes y Temas',
-                  subtitle: 'Preferencias visuales, coche, gasolinera y grupo.',
-                  icon: Icons.settings_rounded,
-                ),
+                builder: (context, state) => const SettingsScreen(),
               ),
             ],
           ),
@@ -257,84 +254,6 @@ class _GasGroupShell extends ConsumerWidget {
             label: 'Ajustes',
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _TabPlaceholderScreen extends ConsumerWidget {
-  const _TabPlaceholderScreen({
-    required this.title,
-    required this.subtitle,
-    required this.icon,
-  });
-
-  final String title;
-  final String subtitle;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final group = ref.watch(currentGroupProvider).value;
-    final member = ref.watch(activeMemberProvider);
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-      ),
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: theme.colorScheme.primaryContainer,
-                    child: Icon(
-                      icon,
-                      size: 28,
-                      color: theme.colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (group != null) ...[
-                    Text(
-                      group.name,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 4),
-                  ],
-                  if (member != null) ...[
-                    Text(
-                      'Sesión activa: ${member.name} (${member.role.label})',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 12),
-                  ],
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

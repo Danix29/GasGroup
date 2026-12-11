@@ -102,34 +102,41 @@ export function normalizeMitecoStations(
   const cached = options?.cached ?? false;
   const priceField = FUEL_FIELD_MAP[fuelType];
 
+  const includeAllMunicipalities = municipalities.some((m) => {
+    const cleaned = normalizeText(m);
+    return cleaned === 'ALL' || cleaned === '*';
+  });
+
   const targetKeys: string[] = [];
   const displayLabels = new Map<string, string>();
   const accumulators = new Map<string, { sumMilli: number; count: number }>();
 
-  for (const municipality of municipalities) {
-    const cleaned = municipality.replace(/\s+/g, ' ').trim();
-    if (!cleaned) continue;
-    const normKey = normalizeText(cleaned);
-    const upperCleaned = cleaned.toUpperCase();
-    const existingLabel = displayLabels.get(normKey);
-    if (!existingLabel) {
-      targetKeys.push(normKey);
-      displayLabels.set(normKey, upperCleaned);
-    } else if (existingLabel === normKey && upperCleaned !== normKey) {
-      displayLabels.set(normKey, upperCleaned);
+  if (!includeAllMunicipalities) {
+    for (const municipality of municipalities) {
+      const cleaned = municipality.replace(/\s+/g, ' ').trim();
+      if (!cleaned) continue;
+      const normKey = normalizeText(cleaned);
+      const upperCleaned = cleaned.toUpperCase();
+      const existingLabel = displayLabels.get(normKey);
+      if (!existingLabel) {
+        targetKeys.push(normKey);
+        displayLabels.set(normKey, upperCleaned);
+      } else if (existingLabel === normKey && upperCleaned !== normKey) {
+        displayLabels.set(normKey, upperCleaned);
+      }
+      if (!accumulators.has(normKey)) {
+        accumulators.set(normKey, { sumMilli: 0, count: 0 });
+      }
     }
-    if (!accumulators.has(normKey)) {
-      accumulators.set(normKey, { sumMilli: 0, count: 0 });
-    }
-  }
 
-  if (targetKeys.length === 0) {
-    return {
-      fetchedAt,
-      cached,
-      stations: [],
-      municipalityAverages: {},
-    };
+    if (targetKeys.length === 0) {
+      return {
+        fetchedAt,
+        cached,
+        stations: [],
+        municipalityAverages: {},
+      };
+    }
   }
 
   const stations: FuelStationDto[] = [];
@@ -139,7 +146,7 @@ export function normalizeMitecoStations(
     if (!rawMunicipality) continue;
 
     const normKey = normalizeText(rawMunicipality);
-    if (!displayLabels.has(normKey)) continue;
+    if (!includeAllMunicipalities && !displayLabels.has(normKey)) continue;
 
     const price = parseSpanishDecimal(raw[priceField]);
     if (price === null) continue;
@@ -147,11 +154,17 @@ export function normalizeMitecoStations(
     const stationId = String(raw.IDEESS ?? '').trim();
     if (!stationId) continue;
 
-    // Upgrade display key if MITECO provides diacritics while caller omitted them.
     const rawUpper = rawMunicipality.toUpperCase();
-    const currentLabel = displayLabels.get(normKey)!;
-    if (currentLabel === normKey && rawUpper !== normKey) {
+    if (!displayLabels.has(normKey)) {
+      targetKeys.push(normKey);
       displayLabels.set(normKey, rawUpper);
+      accumulators.set(normKey, { sumMilli: 0, count: 0 });
+    } else {
+      // Upgrade display key if MITECO provides diacritics while caller omitted them.
+      const currentLabel = displayLabels.get(normKey)!;
+      if (currentLabel === normKey && rawUpper !== normKey) {
+        displayLabels.set(normKey, rawUpper);
+      }
     }
 
     const acc = accumulators.get(normKey)!;
