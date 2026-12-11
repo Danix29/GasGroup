@@ -725,6 +725,9 @@ class SupabaseTripRepository implements TripRepository {
     final d = trip.tripDate;
     final dateLabel =
         '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}';
+    if (participants.isEmpty && trip.totalCost == 0) {
+      return '$actor marcó que no fue nadie el $dateLabel';
+    }
     final count = participants.map((p) => p.memberId).toSet().length;
     final peopleLabel = count == 1 ? '1 persona' : '$count personas';
     return '$actor $verb del $dateLabel (${trip.mode.label} · $peopleLabel)';

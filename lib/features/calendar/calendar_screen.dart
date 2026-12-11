@@ -209,7 +209,7 @@ class CalendarScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 12),
               _LegendAndSummaryCard(
-                tripCount: monthTrips.length,
+                tripCount: monthTrips.where((t) => !t.isNoTrip).length,
                 specialCount: specialCount,
                 monthTotal: monthTotal,
                 legendMembers: legendMembers,
@@ -456,6 +456,8 @@ class _MonthCalendarGrid extends StatelessWidget {
     final dayTrips = tripsByDay[dayNumber] ?? const <Trip>[];
     final isToday = cellDate == today;
     final hasSpecial = dayTrips.any((t) => t.isSpecial);
+    final hasOnlyNoTrips =
+        dayTrips.isNotEmpty && dayTrips.every((t) => t.isNoTrip);
     final dayTotal = dayTrips.fold<double>(0.0, (sum, t) => sum + t.totalCost);
     final participantIds = _distinctOrderedParticipantIds(dayTrips);
 
@@ -463,6 +465,7 @@ class _MonthCalendarGrid extends StatelessWidget {
       date: cellDate,
       isToday: isToday,
       hasTrips: dayTrips.isNotEmpty,
+      hasOnlyNoTrips: hasOnlyNoTrips,
       hasSpecial: hasSpecial,
       dayTotal: dayTotal,
       participantIds: participantIds,
@@ -498,6 +501,7 @@ class _CalendarDayCell extends StatelessWidget {
     required this.date,
     required this.isToday,
     required this.hasTrips,
+    required this.hasOnlyNoTrips,
     required this.hasSpecial,
     required this.dayTotal,
     required this.participantIds,
@@ -509,6 +513,7 @@ class _CalendarDayCell extends StatelessWidget {
   final DateTime date;
   final bool isToday;
   final bool hasTrips;
+  final bool hasOnlyNoTrips;
   final bool hasSpecial;
   final double dayTotal;
   final List<String> participantIds;
@@ -524,18 +529,24 @@ class _CalendarDayCell extends StatelessWidget {
 
     final bgColor = isToday
         ? colorScheme.primary.withValues(alpha: 0.12)
-        : (hasTrips ? colorScheme.surfaceContainerLow : Colors.transparent);
+        : (hasOnlyNoTrips
+            ? colorScheme.surfaceContainerLow.withValues(alpha: 0.5)
+            : (hasTrips ? colorScheme.surfaceContainerLow : Colors.transparent));
     final borderColor = isToday
         ? colorScheme.primary
-        : (hasTrips
-            ? ext.subtleBorderColor
-            : ext.subtleBorderColor.withValues(alpha: 0.35));
+        : (hasOnlyNoTrips
+            ? ext.subtleBorderColor.withValues(alpha: 0.65)
+            : (hasTrips
+                ? ext.subtleBorderColor
+                : ext.subtleBorderColor.withValues(alpha: 0.35)));
 
     return Semantics(
       button: true,
-      label: hasTrips
-          ? 'Día ${date.day}, ${CurrencyFormat.euros(dayTotal)}'
-          : 'Día ${date.day}',
+      label: hasOnlyNoTrips
+          ? 'Día ${date.day}, sin viaje'
+          : (hasTrips
+              ? 'Día ${date.day}, ${CurrencyFormat.euros(dayTotal)}'
+              : 'Día ${date.day}'),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -603,10 +614,37 @@ class _CalendarDayCell extends StatelessWidget {
                             ),
                         ],
                       )
+                    else if (hasOnlyNoTrips)
+                      SizedBox(
+                        height: 10,
+                        child: Center(
+                          child: Icon(
+                            Icons.remove_rounded,
+                            size: 10,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      )
                     else
                       const SizedBox(height: 6),
                     const SizedBox(height: 3),
-                    if (hasTrips)
+                    if (hasOnlyNoTrips)
+                      SizedBox(
+                        height: 13,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            'Sin viaje',
+                            maxLines: 1,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (hasTrips)
                       SizedBox(
                         height: 13,
                         child: FittedBox(

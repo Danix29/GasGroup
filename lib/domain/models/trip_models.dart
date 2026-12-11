@@ -165,6 +165,9 @@ class Trip {
     return '$y-$m';
   }
 
+  /// Whether this entry explicitly marks a day where nobody rode (`0,00 €`).
+  bool get isNoTrip => !isSpecial && participants.isEmpty && totalCost == 0;
+
   factory Trip.fromJson(Map<String, dynamic> json) {
     final rawDate = DateTime.parse(json['trip_date'] as String);
     final rawParticipants =

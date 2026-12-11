@@ -402,7 +402,9 @@ class _DayDetailSheetState extends ConsumerState<DayDetailSheet> {
         ? (trip.notes?.trim().isNotEmpty == true
             ? 'viaje especial "${trip.notes!.trim()}"'
             : 'un viaje especial')
-        : 'viaje (${trip.mode.label}) del ${formatSpanishShortDate(trip.tripDate)}';
+        : trip.isNoTrip
+            ? 'registro sin viaje del ${formatSpanishShortDate(trip.tripDate)}'
+            : 'viaje (${trip.mode.label}) del ${formatSpanishShortDate(trip.tripDate)}';
 
     try {
       await ref.read(tripRepositoryProvider).deleteTrip(
@@ -468,6 +470,8 @@ class _DaySheetHeader extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
     final dayTotal = dayTrips.fold<double>(0.0, (sum, t) => sum + t.totalCost);
+    final hasOnlyNoTrips =
+        dayTrips.isNotEmpty && dayTrips.every((t) => t.isNoTrip);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -486,7 +490,9 @@ class _DaySheetHeader extends StatelessWidget {
               Text(
                 dayTrips.isEmpty
                     ? '${date.year}'
-                    : '${date.year} · Total del día: ${CurrencyFormat.euros(dayTotal)}',
+                    : (hasOnlyNoTrips
+                        ? '${date.year} · No fue nadie'
+                        : '${date.year} · Total del día: ${CurrencyFormat.euros(dayTotal)}'),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                   fontFeatures: const [FontFeature.tabularFigures()],
@@ -717,6 +723,77 @@ class _TripDetailCard extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
     final actionsDisabled = isMonthClosed || isBusy;
+
+    if (trip.isNoTrip) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.event_busy_rounded,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'No fue nadie · ${CurrencyFormat.euros(0.0)}',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Día registrado sin desplazamientos en coche compartido.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: actionsDisabled ? null : onEdit,
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('Editar'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: actionsDisabled ? null : onDelete,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor:
+                          actionsDisabled ? null : colorScheme.error,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                    label: const Text('Eliminar'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     final distanceLabel = trip.distanceKm > 0
         ? '${trip.distanceKm.toStringAsFixed(1)} km'

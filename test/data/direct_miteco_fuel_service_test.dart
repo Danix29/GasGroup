@@ -406,5 +406,53 @@ void main() {
         expect(recordedSnapshots, hasLength(1));
       },
     );
+
+    test(
+      'tries energia.serviciosmin.gob.es first and falls back to sedeaplicaciones.minetur.gob.es when primary fails',
+      () async {
+        expect(
+          DirectMitecoFuelPriceService.madridProvinceUri.host,
+          'energia.serviciosmin.gob.es',
+        );
+        expect(
+          DirectMitecoFuelPriceService.fallbackMadridProvinceUri.host,
+          'sedeaplicaciones.minetur.gob.es',
+        );
+
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final requestedUris = <Uri>[];
+
+        when(() => client.get(any(), headers: any(named: 'headers')))
+            .thenAnswer((invocation) async {
+          final uri = invocation.positionalArguments.first as Uri;
+          requestedUris.add(uri);
+          if (uri == DirectMitecoFuelPriceService.madridProvinceUri) {
+            return http.Response('Upstream error', 503);
+          }
+          return http.Response.bytes(
+            utf8.encode(mitecoJsonBody()),
+            200,
+          );
+        });
+
+        final service = DirectMitecoFuelPriceService(
+          prefsStore: prefsStore,
+          httpClient: client,
+        );
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+          selectedStationId: '15161',
+        );
+
+        expect(requestedUris, [
+          DirectMitecoFuelPriceService.madridProvinceUri,
+          DirectMitecoFuelPriceService.fallbackMadridProvinceUri,
+        ]);
+        expect(result.isFromCache, isFalse);
+        expect(result.findStation('15161')?.price, 1.489);
+      },
+    );
   });
 }

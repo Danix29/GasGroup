@@ -19,8 +19,11 @@ abstract final class MonthlyBalanceCalculator {
 
     var rawCarSpend = 0.0;
     var rawFuelPriceSum = 0.0;
+    var actualTripCount = 0;
 
     for (final trip in monthTrips) {
+      if (trip.isNoTrip) continue;
+      actualTripCount++;
       rawCarSpend += trip.totalCost;
       rawFuelPriceSum += trip.fuelPricePerL;
 
@@ -83,7 +86,7 @@ abstract final class MonthlyBalanceCalculator {
       );
     }
 
-    final totalTrips = monthTrips.length;
+    final totalTrips = actualTripCount;
     final averageFuelPrice = totalTrips == 0
         ? 0.0
         : CurrencyFormat.round3(rawFuelPriceSum / totalTrips);

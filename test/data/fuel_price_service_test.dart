@@ -445,5 +445,64 @@ void main() {
         expect(matchingFallback.stations.first.price, 1.489);
       },
     );
+
+    test(
+      'uses customFuelEndpointUrl (FUEL_API_URL) without Supabase auth headers and invokes non-blocking onRecordSnapshot',
+      () async {
+        final client = _MockHttpClient();
+        final prefsStore = await createPrefsStore();
+        final recordedSnapshots = <FuelPriceSnapshot>[];
+
+        final service = EdgeFuelPriceService(
+          supabaseUrl: '',
+          supabaseAnonKey: supabaseAnonKey,
+          customFuelEndpointUrl: 'https://gasgroup-fuel.gasgroup-dani.workers.dev/',
+          prefsStore: prefsStore,
+          httpClient: client,
+          clock: () => DateTime(2026, 12, 11, 12, 0),
+          onRecordSnapshot: (snapshot) async {
+            recordedSnapshots.add(snapshot);
+            throw StateError('Simulated non-blocking RLS failure');
+          },
+        );
+
+        final payload = buildSamplePayload();
+        when(
+          () => client.get(any(), headers: any(named: 'headers')),
+        ).thenAnswer((_) async => http.Response(payload, 200));
+
+        final result = await service.fetchMadridStations(
+          fuelType: FuelType.gasolina95,
+          selectedStationId: '1001',
+        );
+
+        expect(result.isFromCache, isFalse);
+        expect(result.stations.first.price, 1.489);
+        expect(recordedSnapshots, [
+          FuelPriceSnapshot(
+            stationId: '1001',
+            fuelType: FuelType.gasolina95,
+            price: 1.489,
+            recordedDate: DateTime(2026, 12, 11),
+          ),
+        ]);
+
+        final captured = verify(
+          () => client.get(
+            captureAny(),
+            headers: captureAny(named: 'headers'),
+          ),
+        ).captured;
+        final uri = captured[0] as Uri;
+        final headers = captured[1] as Map<String, String>;
+
+        expect(uri.host, 'gasgroup-fuel.gasgroup-dani.workers.dev');
+        expect(uri.path, isEmpty);
+        expect(uri.queryParameters['fuelType'], 'gasolina95');
+        expect(uri.queryParameters['stationId'], '1001');
+        expect(headers.containsKey('apikey'), isFalse);
+        expect(headers.containsKey('Authorization'), isFalse);
+      },
+    );
   });
 }

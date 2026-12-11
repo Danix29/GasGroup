@@ -39,8 +39,10 @@ class MemberSpendChart extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    final stats = _computeStats();
-    final totalPeriodSpend = periodTrips.fold<double>(
+    final activeTrips =
+        periodTrips.where((t) => !t.isNoTrip).toList(growable: false);
+    final stats = _computeStats(activeTrips);
+    final totalPeriodSpend = activeTrips.fold<double>(
       0.0,
       (sum, trip) => sum + trip.totalCost,
     );
@@ -78,7 +80,7 @@ class MemberSpendChart extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (periodTrips.isNotEmpty)
+                if (activeTrips.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -100,7 +102,7 @@ class MemberSpendChart extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 14),
-            if (periodTrips.isEmpty || stats.isEmpty)
+            if (activeTrips.isEmpty || stats.isEmpty)
               _buildEmptyState(theme, colorScheme)
             else ...[
               SizedBox(
@@ -116,14 +118,14 @@ class MemberSpendChart extends StatelessWidget {
     );
   }
 
-  List<_MemberSpendStat> _computeStats() {
-    if (periodTrips.isEmpty) return const [];
+  List<_MemberSpendStat> _computeStats(List<Trip> activeTrips) {
+    if (activeTrips.isEmpty) return const [];
 
     final spendByMember = <String, double>{};
     final savingsByMember = <String, double>{};
     final tripCountByMember = <String, int>{};
 
-    for (final trip in periodTrips) {
+    for (final trip in activeTrips) {
       final sharesInTrip = <String, double>{};
       for (final participant in trip.participants) {
         sharesInTrip[participant.memberId] =
@@ -164,7 +166,7 @@ class MemberSpendChart extends StatelessWidget {
         _MemberSpendStat(
           member: Member(
             id: memberId,
-            groupId: periodTrips.first.groupId,
+            groupId: activeTrips.first.groupId,
             name: 'Miembro',
             role: MemberRole.passenger,
             colorHex: '#64748B',

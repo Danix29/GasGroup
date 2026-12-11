@@ -14,6 +14,7 @@ import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
+import 'package:gasgroup/features/profile/member_profile_sheet.dart';
 import 'package:gasgroup/features/today/fuel_banner.dart';
 import 'package:gasgroup/features/today/monthly_glance_card.dart';
 import 'package:gasgroup/features/today/special_trip_sheet.dart';
@@ -1769,6 +1770,83 @@ void main() {
 
         expect(store.activeGroupId, isNull);
         expect(store.activeMemberId, isNull);
+      },
+    );
+
+    testWidgets(
+      'tapping profile chip opens Mi Perfil and "Hoy no fue nadie" saves and restores 0,00 € no-trip day',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: anaId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap profile avatar chip in header to open Mi Perfil.
+        final profileChip = find.byKey(const ValueKey('today_profile_chip'));
+        expect(profileChip, findsOneWidget);
+        await tester.tap(profileChip);
+        await tester.pumpAndSettle();
+        expect(find.byType(MemberProfileSheet), findsOneWidget);
+        expect(find.text('Mi Perfil'), findsOneWidget);
+        Navigator.of(tester.element(find.byType(MemberProfileSheet))).pop();
+        await tester.pumpAndSettle();
+
+        // Tap "Hoy no fue nadie" toggle.
+        final noRidersBtn = find.byKey(const ValueKey('no_riders_today_button'));
+        await tester.ensureVisible(noRidersBtn);
+        await tester.tap(noRidersBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Sin viaje hoy · 0,00 € (no fue nadie)'),
+          findsOneWidget,
+        );
+        expect(find.text('0.0 km'), findsOneWidget);
+        expect(find.text('Guardar: no fue nadie'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Guardar: no fue nadie'));
+        await tester.tap(find.text('Guardar: no fue nadie'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final saved = tripRepo.upsertedStandardTrips.single;
+        expect(saved.isNoTrip, isTrue);
+        expect(saved.totalCost, 0.0);
+        expect(saved.distanceKm, 0.0);
+        expect(saved.participants, isEmpty);
+        expect(saved.notes, 'Sin viaje');
+
+        // Re-mount TodayScreen with existing isNoTrip -> restores empty state cleanly.
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+            activeMemberId: driverId,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Actualizar: no fue nadie'), findsOneWidget);
+        expect(
+          find.text('Sin viaje hoy · 0,00 € (no fue nadie)'),
+          findsOneWidget,
+        );
       },
     );
   });

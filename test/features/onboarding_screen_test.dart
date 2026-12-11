@@ -619,6 +619,90 @@ void main() {
         expect(store.activeMemberId, isNull);
       },
     );
+
+    testWidgets(
+      'opens visual icon and color picker for driver and friend rows and saves selected appearance',
+      (tester) async {
+        final store = await createPrefsStore();
+        final groupRepo = _FakeGroupRepository();
+        addTearDown(groupRepo.dispose);
+
+        await tester.pumpWidget(buildTestApp(store: store, groupRepo: groupRepo));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Crear grupo'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Elegir icono y color'), findsNWidgets(4));
+
+        // Pick icon & color for driver.
+        final driverBadge =
+            find.byKey(const ValueKey('driver_appearance_button'));
+        await tester.ensureVisible(driverBadge);
+        await tester.tap(driverBadge);
+        await tester.pumpAndSettle();
+        expect(find.text('Icono y color del conductor'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('appearance_color_#F97316')));
+        await tester.pumpAndSettle();
+        final rocketTile = find.byKey(
+          const ValueKey('appearance_icon_rocket_launch'),
+        );
+        await tester.ensureVisible(rocketTile);
+        await tester.tap(rocketTile);
+        await tester.pumpAndSettle();
+        final applyBtn1 = find.byKey(const ValueKey('appearance_picker_apply'));
+        await tester.ensureVisible(applyBtn1);
+        await tester.tap(applyBtn1);
+        await tester.pumpAndSettle();
+
+        // Pick icon & color for Amigo 1.
+        final friendBadge = find.byKey(
+          const ValueKey('friend_appearance_button_0'),
+        );
+        await tester.ensureVisible(friendBadge);
+        await tester.tap(friendBadge);
+        await tester.pumpAndSettle();
+        expect(find.text('Icono y color de Amigo 1'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('appearance_color_#6366F1')));
+        await tester.pumpAndSettle();
+        final petsTile = find.byKey(const ValueKey('appearance_icon_pets'));
+        await tester.ensureVisible(petsTile);
+        await tester.tap(petsTile);
+        await tester.pumpAndSettle();
+        final applyBtn2 = find.byKey(const ValueKey('appearance_picker_apply'));
+        await tester.ensureVisible(applyBtn2);
+        await tester.tap(applyBtn2);
+        await tester.pumpAndSettle();
+
+        final driverField =
+            find.widgetWithText(TextFormField, 'Tu nombre (Conductor)');
+        await tester.ensureVisible(driverField);
+        await tester.pumpAndSettle();
+        await tester.enterText(driverField, 'Carlos');
+        await tester.pumpAndSettle();
+        final friendField = find.widgetWithText(TextFormField, 'Amigo 1');
+        await tester.ensureVisible(friendField);
+        await tester.pumpAndSettle();
+        await tester.enterText(friendField, 'Ana');
+        await tester.pumpAndSettle();
+
+        final submitBtn =
+            find.widgetWithText(FilledButton, 'Crear grupo y continuar');
+        await tester.ensureVisible(submitBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        final createdGroup = groupRepo.groups.values.single;
+        final createdMembers = groupRepo.membersByGroup[createdGroup.id]!;
+        expect(createdMembers[0].colorHex, '#F97316');
+        expect(createdMembers[0].avatarIcon, 'rocket_launch');
+        expect(createdMembers[1].colorHex, '#6366F1');
+        expect(createdMembers[1].avatarIcon, 'pets');
+      },
+    );
   });
 
   group('showDriverPinDialog', () {

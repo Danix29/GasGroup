@@ -2,10 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/theme/local_prefs_store.dart';
 import '../core/theme/theme_models.dart';
+import '../core/utils/web_share_bridge.dart';
 import '../data/repositories/group_repository.dart';
 import '../data/repositories/settlement_repository.dart';
 import '../data/repositories/trip_repository.dart';
@@ -84,6 +86,26 @@ final supabaseUrlProvider = Provider<String>(
 final supabaseAnonKeyProvider = Provider<String>(
   (ref) => const String.fromEnvironment('SUPABASE_ANON_KEY'),
 );
+
+/// Build-time custom fuel proxy URL injected via `--dart-define=FUEL_API_URL=...`.
+final fuelApiUrlProvider = Provider<String>(
+  (ref) => const String.fromEnvironment('FUEL_API_URL'),
+);
+
+/// Injectable async text share function (overridden in tests to avoid native
+/// platform channel hangs).
+typedef ShareTextCallback = Future<void> Function(String text);
+
+/// Default share handler trying any injected WebView JS bridge before
+/// falling back to `SharePlus.instance.share`.
+final shareTextProvider = Provider<ShareTextCallback>((ref) {
+  return (String text) async {
+    if (tryShareViaWebBridge(text)) {
+      return;
+    }
+    await SharePlus.instance.share(ShareParams(text: text));
+  };
+});
 
 /// Shared [http.Client] closed automatically when the container disposes.
 final httpClientProvider = Provider<http.Client>((ref) {
@@ -212,7 +234,13 @@ class SessionNotifier extends Notifier<SessionState> {
 
   Future<void> setActiveMember(String memberId) async {
     state = state.copyWith(memberId: memberId);
-    await ref.read(localPrefsStoreProvider).setActiveMemberId(memberId);
+    final store = ref.read(localPrefsStoreProvider);
+    if (ref.mounted) {
+      await ref
+          .read(activeViewRoleOverrideProvider.notifier)
+          .setRoleOverride(null);
+    }
+    await store.setActiveMemberId(memberId);
   }
 
   Future<void> clearSession() async {
@@ -306,10 +334,36 @@ final settlementRepositoryProvider = Provider<SettlementRepository>((ref) {
 
 /// Resilient MITECO fuel price service with local offline cache fallback.
 final fuelPriceServiceProvider = Provider<FuelPriceService>((ref) {
+  final customFuelEndpointUrl = ref.watch(fuelApiUrlProvider).trim();
+  final supabaseUrl = ref.watch(supabaseUrlProvider).trim();
+  final isLocalMode = ref.watch(isLocalModeProvider);
+
+  FutureOr<void> Function(FuelPriceSnapshot snapshot)? onRecordSnapshot;
+  if (customFuelEndpointUrl.isNotEmpty &&
+      !isLocalMode &&
+      supabaseUrl.isNotEmpty) {
+    onRecordSnapshot = (FuelPriceSnapshot snapshot) {
+      try {
+        final client = ref.read(supabaseClientProvider);
+        return client
+            .from('fuel_price_history')
+            .upsert(
+              snapshot.toJson(),
+              onConflict: 'station_id,fuel_type,recorded_date',
+            )
+            .then<void>((_) {}, onError: (Object _) {});
+      } on Object {
+        return null;
+      }
+    };
+  }
+
   return EdgeFuelPriceService(
-    supabaseUrl: ref.watch(supabaseUrlProvider),
+    supabaseUrl: supabaseUrl,
     supabaseAnonKey: ref.watch(supabaseAnonKeyProvider),
     prefsStore: ref.watch(localPrefsStoreProvider),
+    customFuelEndpointUrl: customFuelEndpointUrl,
+    onRecordSnapshot: onRecordSnapshot,
     httpClient: ref.watch(httpClientProvider),
   );
 });

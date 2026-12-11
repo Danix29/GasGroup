@@ -283,6 +283,37 @@ void main() {
       expect(negativePrice.isValid, isFalse);
       expect(negativePrice.validationError, isNotNull);
     });
+
+    test('allowEmptyDay: true allows 0 participants with 0.0 cost while still rejecting asymmetric single-empty roundTrip legs', () {
+      final noRiders = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.50,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: const [],
+        returnMemberIds: const [],
+        driverId: driverId,
+        allowEmptyDay: true,
+      );
+      expect(noRiders.isValid, isTrue);
+      expect(noRiders.totalCost, equals(0.0));
+      expect(noRiders.effectiveDistanceKm, equals(0.0));
+      expect(noRiders.sharesByMemberId, isEmpty);
+      expect(noRiders.participantLegs, isEmpty);
+
+      final asymmetricEmpty = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.50,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: const [driverId],
+        returnMemberIds: const [],
+        driverId: driverId,
+        allowEmptyDay: true,
+      );
+      expect(asymmetricEmpty.isValid, isFalse);
+      expect(asymmetricEmpty.validationError, isNotNull);
+    });
   });
 
   group('Fuel & Trip models serialization', () {

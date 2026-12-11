@@ -1525,5 +1525,48 @@ void main() {
         expect(store.activeMemberId, isNull);
       },
     );
+
+    testWidgets(
+      'charts exclude isNoTrip entries from trip counts and averages',
+      (tester) async {
+        final noTrip = Trip(
+          id: 'trip-no-riders',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 15),
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 0.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil',
+          totalCost: 0.0,
+          notes: 'Sin viaje',
+          participants: const [],
+        );
+
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [decTrip1, noTrip],
+        );
+        final settlementRepo = _FakeSettlementRepository();
+        addTearDown(settlementRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildChartsTestApp(
+            group: baseGroup,
+            members: sampleMembers,
+            tripRepo: tripRepo,
+            settlementRepo: settlementRepo,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byType(AttendanceChart),
+            matching: find.text('1 viaje'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

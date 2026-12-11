@@ -1129,5 +1129,64 @@ void main() {
         expect(store.activeMemberId, isNull);
       },
     );
+
+    testWidgets(
+      'renders muted "Sin viaje" cell for isNoTrip days, excludes from trip count, and shows "No fue nadie · 0,00 €" in DayDetailSheet',
+      (tester) async {
+        final noTripDay = Trip(
+          id: 'trip-no-1',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 10),
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 0.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 0.0,
+          notes: 'Sin viaje',
+          participants: const [],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [standardTrip, noTripDay],
+        );
+        addTearDown(tripRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildCalendarTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Only 1 actual driving trip counted in summary card.
+        expect(find.text('1 viaje'), findsOneWidget);
+
+        final noTripCell = find.byKey(const ValueKey('calendar_day_2026-12-10'));
+        expect(
+          find.descendant(of: noTripCell, matching: find.text('Sin viaje')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: noTripCell,
+            matching: find.byIcon(Icons.remove_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(noTripCell);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(DayDetailSheet), findsOneWidget);
+        expect(find.text('No fue nadie · 0,00 €'), findsOneWidget);
+        expect(find.widgetWithText(OutlinedButton, 'Editar'), findsOneWidget);
+        expect(find.widgetWithText(OutlinedButton, 'Eliminar'), findsOneWidget);
+      },
+    );
   });
 }

@@ -8,6 +8,7 @@ import 'package:gasgroup/core/theme/local_prefs_store.dart';
 import 'package:gasgroup/core/theme/theme_engine.dart';
 import 'package:gasgroup/core/theme/theme_models.dart';
 import 'package:gasgroup/core/utils/pin_hasher.dart';
+import 'package:gasgroup/core/widgets/member_appearance_picker.dart';
 import 'package:gasgroup/data/repositories/group_repository.dart';
 import 'package:gasgroup/data/repositories/settlement_repository.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
@@ -16,6 +17,7 @@ import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
+import 'package:gasgroup/features/profile/member_profile_sheet.dart';
 import 'package:gasgroup/features/settings/car_fuel_section.dart';
 import 'package:gasgroup/features/settings/members_section.dart';
 import 'package:gasgroup/features/settings/settings_screen.dart';
@@ -1231,6 +1233,64 @@ void main() {
         expect(find.textContaining('MITECO'), findsOneWidget);
         expect(find.textContaining('Supabase'), findsOneWidget);
         expect(find.textContaining('Android e iPhone'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'displays MemberProfileCard at top opening Mi Perfil and lets driver pick any of 16 icons and 10 colors in member dialog',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        final fuelService = _FakeFuelPriceService();
+        addTearDown(groupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: groupRepo,
+          fuelService: fuelService,
+        );
+
+        expect(find.byType(MemberProfileCard), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('member_profile_card')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MemberProfileSheet), findsOneWidget);
+        expect(find.text('Mi Perfil'), findsOneWidget);
+        Navigator.of(tester.element(find.byType(MemberProfileSheet))).pop();
+        await tester.pumpAndSettle();
+
+        final editAnaBtn = find.byKey(const ValueKey('edit_member_$anaId'));
+        await tester.ensureVisible(editAnaBtn);
+        await tester.tap(editAnaBtn);
+        await tester.pumpAndSettle();
+
+        for (final hex in kMemberColorPalette) {
+          expect(
+            find.byKey(ValueKey('appearance_color_$hex')),
+            findsOneWidget,
+          );
+        }
+        for (final iconKey in kMemberAvatarIcons.keys) {
+          expect(
+            find.byKey(ValueKey('appearance_icon_$iconKey')),
+            findsOneWidget,
+          );
+        }
+
+        await tester.tap(find.byKey(const ValueKey('appearance_color_#06B6D4')));
+        await tester.pumpAndSettle();
+        final headphonesTile = find.byKey(
+          const ValueKey('appearance_icon_headphones'),
+        );
+        await tester.ensureVisible(headphonesTile);
+        await tester.tap(headphonesTile);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Guardar miembro'));
+        await tester.pumpAndSettle();
+
+        expect(groupRepo.updatedMembers.last.colorHex, '#06B6D4');
+        expect(groupRepo.updatedMembers.last.avatarIcon, 'headphones');
       },
     );
   });

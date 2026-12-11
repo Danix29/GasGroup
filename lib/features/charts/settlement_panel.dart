@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../app/providers.dart';
 import '../../core/theme/theme_models.dart';
@@ -12,16 +11,7 @@ import '../../domain/services/whatsapp_summary_formatter.dart';
 import '../onboarding/driver_pin_dialog.dart';
 import '../today/today_shared_widgets.dart';
 
-/// Injectable async text share function (overridden in tests to avoid native
-/// platform channel hangs).
-typedef ShareTextCallback = Future<void> Function(String text);
-
-/// Default share handler using `share_plus` v13 `SharePlus.instance.share`.
-final shareTextProvider = Provider<ShareTextCallback>((ref) {
-  return (String text) async {
-    await SharePlus.instance.share(ShareParams(text: text));
-  };
-});
+export '../../app/providers.dart' show ShareTextCallback, shareTextProvider;
 
 /// Monthly settlement panel showing per-friend balances, post-payment delta
 /// warnings, driver-only PIN-protected payment/month-lock controls, and

@@ -10,15 +10,19 @@ import 'core/theme/theme_engine.dart';
 import 'core/theme/theme_models.dart';
 import 'data/local/local_gasgroup_store.dart';
 import 'data/services/direct_miteco_fuel_service.dart';
+import 'data/services/fuel_price_service.dart';
 
 const String _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const String _supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+const String _fuelApiUrl = String.fromEnvironment('FUEL_API_URL');
 
 /// Builds the root [GasGroupApp] configured for device-local persistence and
-/// direct MITECO fuel price lookups when Supabase credentials are omitted.
+/// MITECO fuel price lookups (via `FUEL_API_URL` if set, otherwise directly)
+/// when Supabase credentials are omitted.
 Widget buildLocalGasGroupApp(SharedPreferences prefs) {
   final prefsStore = LocalPrefsStore(prefs);
   final localStore = LocalGasGroupStore(prefs);
+  final customFuelUrl = _fuelApiUrl.trim();
 
   return ProviderScope(
     overrides: [
@@ -28,11 +32,20 @@ Widget buildLocalGasGroupApp(SharedPreferences prefs) {
       tripRepositoryProvider.overrideWithValue(localStore.trips),
       settlementRepositoryProvider.overrideWithValue(localStore.settlements),
       fuelPriceServiceProvider.overrideWith(
-        (ref) => DirectMitecoFuelPriceService(
-          prefsStore: prefsStore,
-          httpClient: ref.watch(httpClientProvider),
-          onRecordSnapshot: localStore.recordFuelSnapshot,
-        ),
+        (ref) => customFuelUrl.isNotEmpty
+            ? EdgeFuelPriceService(
+                supabaseUrl: _supabaseUrl,
+                supabaseAnonKey: _supabaseAnonKey,
+                prefsStore: prefsStore,
+                customFuelEndpointUrl: customFuelUrl,
+                onRecordSnapshot: localStore.recordFuelSnapshot,
+                httpClient: ref.watch(httpClientProvider),
+              )
+            : DirectMitecoFuelPriceService(
+                prefsStore: prefsStore,
+                httpClient: ref.watch(httpClientProvider),
+                onRecordSnapshot: localStore.recordFuelSnapshot,
+              ),
       ),
     ],
     child: const GasGroupApp(),

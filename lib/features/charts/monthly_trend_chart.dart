@@ -155,6 +155,7 @@ class MonthlyTrendChart extends StatelessWidget {
 
     final byMonth = <String, ({double sum, int count})>{};
     for (final trip in periodTrips) {
+      if (trip.isNoTrip) continue;
       final ym = trip.yearMonth;
       final prev = byMonth[ym];
       byMonth[ym] = prev == null

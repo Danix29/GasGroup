@@ -984,5 +984,32 @@ void main() {
         );
       },
     );
+
+    test(
+      'formatTripActivitySummary formats "no fue nadie" log cleanly when participants are empty and cost is zero',
+      () {
+        final noTrip = Trip(
+          id: 'trip-no-riders',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 11),
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 0.0,
+          fuelPricePerL: 1.5,
+          fuelSourceLabel: 'Plenoil',
+          totalCost: 0.0,
+          notes: 'Sin viaje',
+          participants: const [],
+        );
+
+        final summary = SupabaseTripRepository.formatTripActivitySummary(
+          actorName: 'Ana',
+          verb: 'guardó viaje',
+          trip: noTrip,
+          participants: const [],
+        );
+        expect(summary, 'Ana marcó que no fue nadie el 11/12');
+      },
+    );
   });
 }

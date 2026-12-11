@@ -53,12 +53,16 @@ class SupabaseGroupRepository implements GroupRepository {
 
   static const String _codeAlphabet = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-  Future<void> _ensureAnonymousSession() async {
+  Future<void> _ensureSignedIn() async {
     if (_client.auth.currentSession != null &&
         _client.auth.currentUser != null) {
       return;
     }
-    await _client.auth.signInAnonymously();
+    try {
+      await _client.auth.signInAnonymously();
+    } catch (_) {
+      // Allow fallback to public anon RLS policies when Anonymous Sign-Ins are disabled.
+    }
   }
 
   String _generateInviteCode() {
@@ -83,7 +87,7 @@ class SupabaseGroupRepository implements GroupRepository {
     String? driverPinHash,
     String? groupId,
   }) async {
-    await _ensureAnonymousSession();
+    await _ensureSignedIn();
 
     final normalizedGroupId =
         (groupId != null && groupId.trim().isNotEmpty) ? groupId.trim() : null;
@@ -143,7 +147,7 @@ class SupabaseGroupRepository implements GroupRepository {
     final normalized = inviteCode.trim().toUpperCase();
     if (normalized.isEmpty) return null;
 
-    await _ensureAnonymousSession();
+    await _ensureSignedIn();
 
     final response = await _client.rpc<dynamic>(
       'join_group_by_code',

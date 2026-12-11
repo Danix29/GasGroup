@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/providers.dart';
+import '../profile/member_profile_sheet.dart';
 import 'car_fuel_section.dart';
 import 'members_section.dart';
 import 'theme_picker_section.dart';
@@ -95,6 +96,8 @@ class SettingsScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 const _LocalModeBanner(),
               ],
+              const SizedBox(height: 14),
+              const MemberProfileCard(),
               const SizedBox(height: 14),
               const ThemePickerSection(),
               const SizedBox(height: 14),

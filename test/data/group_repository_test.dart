@@ -176,5 +176,65 @@ void main() {
         expect(group.fuelType, FuelType.gasoleoA);
       },
     );
+
+    test(
+      'createGroup and findGroupByInviteCode succeed cleanly when signInAnonymously throws (Anonymous Sign-Ins disabled)',
+      () async {
+        final auth = _FailingAnonGoTrueClient();
+        final client = _FakeSupabaseClient(
+          authClient: auth,
+          onRpc: (fn, params) async {
+            if (fn == 'create_group_with_members') {
+              return {
+                'id': 'group-no-anon',
+                'invite_code': params!['p_invite_code'],
+                'name': params['p_name'],
+                'base_distance_km': params['p_base_distance_km'],
+                'consumption_l_per_100km': params['p_consumption_l_per_100km'],
+                'fuel_type': params['p_fuel_type'],
+              };
+            }
+            return {
+              'id': 'group-no-anon',
+              'invite_code': 'GAS-XYZ',
+              'name': 'GasGroup UAH',
+              'base_distance_km': 24.0,
+              'consumption_l_per_100km': 6.5,
+              'fuel_type': 'gasolina95',
+            };
+          },
+        );
+
+        final repo = SupabaseGroupRepository(client, random: Random(7));
+        final created = await repo.createGroup(
+          name: 'GasGroup UAH',
+          baseDistanceKm: 24.0,
+          consumptionLPer100Km: 6.5,
+          fuelType: FuelType.gasolina95,
+          driverName: 'Carlos',
+          driverColorHex: '#2563EB',
+          driverAvatarIcon: 'directions_car',
+          initialFriends: const [],
+        );
+        expect(auth.attemptedAnonSignIn, isTrue);
+        expect(created.id, 'group-no-anon');
+
+        final found = await repo.findGroupByInviteCode('gas-xyz');
+        expect(found?.inviteCode, 'GAS-XYZ');
+      },
+    );
   });
+}
+
+class _FailingAnonGoTrueClient extends _FakeGoTrueClient {
+  bool attemptedAnonSignIn = false;
+
+  @override
+  Future<AuthResponse> signInAnonymously({
+    Map<String, dynamic>? data,
+    String? captchaToken,
+  }) async {
+    attemptedAnonSignIn = true;
+    throw const AuthApiException('Anonymous sign-ins are disabled');
+  }
 }

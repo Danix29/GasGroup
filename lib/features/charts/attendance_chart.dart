@@ -48,7 +48,9 @@ class _AttendanceChartState extends State<AttendanceChart> {
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
 
-    final (:entries, :totalParticipations) = _computeAttendance();
+    final activeTrips =
+        widget.periodTrips.where((t) => !t.isNoTrip).toList(growable: false);
+    final (:entries, :totalParticipations) = _computeAttendance(activeTrips);
     final sliceEntries =
         entries.where((e) => e.tripCount > 0).toList(growable: false);
 
@@ -85,7 +87,7 @@ class _AttendanceChartState extends State<AttendanceChart> {
                     ],
                   ),
                 ),
-                if (widget.periodTrips.isNotEmpty)
+                if (activeTrips.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -96,9 +98,9 @@ class _AttendanceChartState extends State<AttendanceChart> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      widget.periodTrips.length == 1
+                      activeTrips.length == 1
                           ? '1 viaje'
-                          : '${widget.periodTrips.length} viajes',
+                          : '${activeTrips.length} viajes',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                         fontWeight: FontWeight.w700,
@@ -156,7 +158,7 @@ class _AttendanceChartState extends State<AttendanceChart> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '${widget.periodTrips.length}',
+                              '${activeTrips.length}',
                               style: theme.textTheme.titleLarge?.copyWith(
                                 fontWeight: FontWeight.w800,
                                 fontFeatures: const [
@@ -165,9 +167,7 @@ class _AttendanceChartState extends State<AttendanceChart> {
                               ),
                             ),
                             Text(
-                              widget.periodTrips.length == 1
-                                  ? 'viaje'
-                                  : 'viajes',
+                              activeTrips.length == 1 ? 'viaje' : 'viajes',
                               style: theme.textTheme.labelSmall?.copyWith(
                                 color: colorScheme.onSurfaceVariant,
                               ),
@@ -241,15 +241,15 @@ class _AttendanceChartState extends State<AttendanceChart> {
   }
 
   ({List<_AttendanceEntry> entries, int totalParticipations})
-      _computeAttendance() {
-    if (widget.periodTrips.isEmpty) {
+      _computeAttendance(List<Trip> activeTrips) {
+    if (activeTrips.isEmpty) {
       return (entries: const [], totalParticipations: 0);
     }
 
     final tripCountByMember = <String, int>{};
     var totalParticipations = 0;
 
-    for (final trip in widget.periodTrips) {
+    for (final trip in activeTrips) {
       final uniqueMemberIds = <String>{};
       for (final participant in trip.participants) {
         uniqueMemberIds.add(participant.memberId);
@@ -286,7 +286,7 @@ class _AttendanceChartState extends State<AttendanceChart> {
         _AttendanceEntry(
           member: Member(
             id: entry.key,
-            groupId: widget.periodTrips.first.groupId,
+            groupId: activeTrips.first.groupId,
             name: 'Miembro',
             role: MemberRole.passenger,
             colorHex: '#64748B',

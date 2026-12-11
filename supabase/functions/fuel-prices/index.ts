@@ -8,8 +8,10 @@ import {
   type MitecoRawStation,
 } from './parser.ts';
 
-const MITECO_PROVINCE_28_URL =
-  'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28';
+const MITECO_PROVINCE_28_URLS = [
+  'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28',
+  'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28',
+];
 
 const DEFAULT_MUNICIPALITIES = ['TORREJÓN DE ARDOZ', 'ALCALÁ DE HENARES'];
 const CACHE_TTL_MS = 1_800_000; // 30 minutes
@@ -56,45 +58,55 @@ function getMadridDateString(date: Date = new Date()): string {
 }
 
 async function fetchMadridStationsFromMiteco(): Promise<CachedMadridStations> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let lastError: unknown = null;
 
-  try {
-    const response = await fetch(MITECO_PROVINCE_28_URL, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'GasGroup-Edge/1.0',
-      },
-      signal: controller.signal,
-    });
+  for (const endpointUrl of MITECO_PROVINCE_28_URLS) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-    if (!response.ok) {
-      throw new Error(`MITECO HTTP ${response.status} ${response.statusText}`);
+    try {
+      const response = await fetch(endpointUrl, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'GasGroup-Edge/1.0',
+        },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`MITECO HTTP ${response.status} ${response.statusText}`);
+      }
+
+      const payload = (await response.json()) as MitecoResponseShape;
+      const list = Array.isArray(payload.ListaEESSPrecio)
+        ? payload.ListaEESSPrecio
+        : Array.isArray(payload.ListaEESSTerrestres)
+          ? payload.ListaEESSTerrestres
+          : null;
+
+      if (!list) {
+        throw new Error('MITECO payload missing ListaEESSPrecio array');
+      }
+
+      const now = Date.now();
+      const entry: CachedMadridStations = {
+        rawStations: list,
+        fetchedAtMs: now,
+        fetchedAtIso: new Date(now).toISOString(),
+      };
+      cacheEntry = entry;
+      return entry;
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timeoutId);
     }
-
-    const payload = (await response.json()) as MitecoResponseShape;
-    const list = Array.isArray(payload.ListaEESSPrecio)
-      ? payload.ListaEESSPrecio
-      : Array.isArray(payload.ListaEESSTerrestres)
-        ? payload.ListaEESSTerrestres
-        : null;
-
-    if (!list) {
-      throw new Error('MITECO payload missing ListaEESSPrecio array');
-    }
-
-    const now = Date.now();
-    const entry: CachedMadridStations = {
-      rawStations: list,
-      fetchedAtMs: now,
-      fetchedAtIso: new Date(now).toISOString(),
-    };
-    cacheEntry = entry;
-    return entry;
-  } finally {
-    clearTimeout(timeoutId);
   }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('All MITECO province 28 endpoints failed.');
 }
 
 async function getMadridStations(): Promise<{

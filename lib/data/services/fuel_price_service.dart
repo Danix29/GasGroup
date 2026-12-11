@@ -213,25 +213,42 @@ abstract final class FuelCacheHelper {
   }
 }
 
-/// Fetches MITECO fuel prices via the Supabase `fuel-prices` Edge Function
-/// with a 10-second timeout and transparent [LocalPrefsStore] offline fallback.
+/// Fetches MITECO fuel prices via [customFuelEndpointUrl] (when configured,
+/// e.g. `FUEL_API_URL`) or the Supabase `fuel-prices` Edge Function, with a
+/// 10-second timeout and transparent [LocalPrefsStore] offline fallback.
 class EdgeFuelPriceService implements FuelPriceService {
   EdgeFuelPriceService({
     required String supabaseUrl,
     required this._supabaseAnonKey,
     required this._prefsStore,
+    String? customFuelEndpointUrl,
+    this._onRecordSnapshot,
+    DateTime Function()? clock,
     http.Client? httpClient,
     this._timeout = const Duration(seconds: 10),
-  })  : _supabaseUrl = supabaseUrl.endsWith('/')
-            ? supabaseUrl.substring(0, supabaseUrl.length - 1)
-            : supabaseUrl,
+  })  : _supabaseUrl = _stripTrailingSlashes(supabaseUrl),
+        _customFuelEndpointUrl = _stripTrailingSlashes(
+          customFuelEndpointUrl ?? '',
+        ),
+        _clock = clock ?? DateTime.now,
         _httpClient = httpClient ?? http.Client();
 
   final String _supabaseUrl;
   final String _supabaseAnonKey;
+  final String _customFuelEndpointUrl;
   final LocalPrefsStore _prefsStore;
+  final FutureOr<void> Function(FuelPriceSnapshot snapshot)? _onRecordSnapshot;
+  final DateTime Function() _clock;
   final http.Client _httpClient;
   final Duration _timeout;
+
+  static String _stripTrailingSlashes(String raw) {
+    var result = raw.trim();
+    while (result.endsWith('/')) {
+      result = result.substring(0, result.length - 1);
+    }
+    return result;
+  }
 
   @override
   Future<FuelFetchResult> fetchMadridStations({
@@ -243,7 +260,8 @@ class EdgeFuelPriceService implements FuelPriceService {
     String? selectedStationId,
   }) async {
     final isProvinceWide = FuelCacheHelper.isProvinceWideQuery(municipalities);
-    if (_supabaseUrl.isEmpty) {
+    final useCustomEndpoint = _customFuelEndpointUrl.isNotEmpty;
+    if (!useCustomEndpoint && _supabaseUrl.isEmpty) {
       return FuelCacheHelper.fallbackOrThrow(
         prefsStore: _prefsStore,
         fuelType: fuelType,
@@ -258,12 +276,14 @@ class EdgeFuelPriceService implements FuelPriceService {
         'stationId': selectedStationId.trim(),
     };
 
-    final uri = Uri.parse('$_supabaseUrl/functions/v1/fuel-prices')
-        .replace(queryParameters: queryParams);
+    final baseEndpoint = useCustomEndpoint
+        ? _customFuelEndpointUrl
+        : '$_supabaseUrl/functions/v1/fuel-prices';
+    final uri = Uri.parse(baseEndpoint).replace(queryParameters: queryParams);
 
     final headers = <String, String>{
       'Accept': 'application/json',
-      if (_supabaseAnonKey.isNotEmpty) ...{
+      if (!useCustomEndpoint && _supabaseAnonKey.isNotEmpty) ...{
         'apikey': _supabaseAnonKey,
         'Authorization': 'Bearer $_supabaseAnonKey',
       },
@@ -286,6 +306,11 @@ class EdgeFuelPriceService implements FuelPriceService {
             fuelTypeKey: fuelType.dbValue,
           );
         }
+        _recordSelectedStationSnapshot(
+          result: parsed,
+          fuelType: fuelType,
+          selectedStationId: selectedStationId,
+        );
         return parsed;
       }
     } on FuelPriceUnavailableException {
@@ -309,5 +334,36 @@ class EdgeFuelPriceService implements FuelPriceService {
       fuelType: fuelType,
       isProvinceWide: isProvinceWide,
     );
+  }
+
+  void _recordSelectedStationSnapshot({
+    required FuelFetchResult result,
+    required FuelType fuelType,
+    required String? selectedStationId,
+  }) {
+    final recorder = _onRecordSnapshot;
+    final trimmedStation = selectedStationId?.trim() ?? '';
+    if (recorder == null || trimmedStation.isEmpty) return;
+
+    final matched = result.findStation(trimmedStation);
+    if (matched == null || !matched.price.isFinite || matched.price <= 0) {
+      return;
+    }
+
+    final now = _clock();
+    final snapshot = FuelPriceSnapshot(
+      stationId: matched.stationId,
+      fuelType: fuelType,
+      price: matched.price,
+      recordedDate: DateTime(now.year, now.month, now.day),
+    );
+    try {
+      final maybeFuture = recorder(snapshot);
+      if (maybeFuture is Future<dynamic>) {
+        unawaited(maybeFuture.then<void>((_) {}, onError: (Object _) {}));
+      }
+    } on Object {
+      // Non-blocking best-effort daily snapshot persistence.
+    }
   }
 }

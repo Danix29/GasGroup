@@ -339,6 +339,44 @@ void main() {
       expect(lucia.totalOwed, equals(0.0));
       expect(lucia.pendingDelta, equals(-5.0));
     });
+
+    test('excludes isNoTrip entries from totalTrips, averageFuelPrice, and totalCarSpend', () {
+      final realTrip = buildTrip(
+        id: 't-real',
+        date: DateTime(2026, 12, 10),
+        totalCost: 2.34,
+        fuelPricePerL: 1.500,
+        shares: {driverId: 1.17, anaId: 1.17},
+      );
+      final noTrip = Trip(
+        id: 't-none',
+        groupId: groupId,
+        tripDate: DateTime(2026, 12, 11),
+        isSpecial: false,
+        mode: TripMode.roundTrip,
+        distanceKm: 0.0,
+        fuelPricePerL: 1.999,
+        fuelSourceLabel: 'Plenoil',
+        totalCost: 0.0,
+        notes: 'Sin viaje',
+        participants: const [],
+      );
+
+      expect(realTrip.isNoTrip, isFalse);
+      expect(noTrip.isNoTrip, isTrue);
+
+      final report = MonthlyBalanceCalculator.compute(
+        yearMonth: '2026-12',
+        allMembers: allMembers,
+        monthTrips: [realTrip, noTrip],
+        settlements: const [],
+        driverId: driverId,
+      );
+
+      expect(report.totalTrips, equals(1));
+      expect(report.totalCarSpend, equals(2.34));
+      expect(report.averageFuelPrice, equals(1.500));
+    });
   });
 
   group('Group, Member, Settlement, and Activity models', () {

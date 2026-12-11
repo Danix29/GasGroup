@@ -625,5 +625,37 @@ void main() {
         );
       },
     );
+
+    test(
+      'fuelApiUrlProvider wires EdgeFuelPriceService cleanly and SessionNotifier.setActiveMember resets view role override',
+      () async {
+        final store = await createPrefsStore();
+        await store.setActiveGroupId(groupId);
+        await store.setActiveMemberId(driverId);
+        await store.setActiveViewRoleOverride(ActiveViewRole.passenger);
+
+        final container = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(store),
+            fuelApiUrlProvider.overrideWithValue(
+              'https://gasgroup-fuel.gasgroup-dani.workers.dev',
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final service = container.read(fuelPriceServiceProvider);
+        expect(service, isA<EdgeFuelPriceService>());
+        expect(
+          container.read(activeViewRoleOverrideProvider),
+          ActiveViewRole.passenger,
+        );
+
+        await container.read(sessionProvider.notifier).setActiveMember(anaId);
+        expect(store.activeMemberId, anaId);
+        expect(container.read(activeViewRoleOverrideProvider), isNull);
+        expect(store.activeViewRoleOverride, isNull);
+      },
+    );
   });
 }

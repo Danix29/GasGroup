@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/pin_hasher.dart';
+import '../../core/widgets/member_appearance_picker.dart';
 import '../../domain/models/group_models.dart';
 import '../onboarding/driver_pin_dialog.dart';
 import '../today/today_shared_widgets.dart';
@@ -51,11 +52,10 @@ class _MembersSectionState extends ConsumerState<MembersSection> {
     final authorized = await _authorizeMutation(group);
     if (!authorized || !mounted) return;
 
+    final iconKeys = kMemberAvatarIcons.keys.toList(growable: false);
     final defaultColor =
-        kMemberPresetColors[currentMemberCount % kMemberPresetColors.length];
-    final defaultAvatar =
-        kMemberAvatarOptions[currentMemberCount % kMemberAvatarOptions.length]
-            .key;
+        kMemberColorPalette[currentMemberCount % kMemberColorPalette.length];
+    final defaultAvatar = iconKeys[currentMemberCount % iconKeys.length];
 
     final result = await showDialog<
         ({String name, String colorHex, String avatarIcon})>(
@@ -747,9 +747,6 @@ class _MemberEditorDialogState extends State<_MemberEditorDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     return AlertDialog(
       scrollable: true,
       title: Text(widget.title),
@@ -768,6 +765,7 @@ class _MemberEditorDialogState extends State<_MemberEditorDialog> {
                 labelText: 'Nombre',
                 prefixIcon: Icon(Icons.person_outline_rounded),
               ),
+              onChanged: (_) => setState(() {}),
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
                   return 'Introduce un nombre';
@@ -777,66 +775,13 @@ class _MemberEditorDialogState extends State<_MemberEditorDialog> {
               onFieldSubmitted: (_) => _submit(),
             ),
             const SizedBox(height: 14),
-            Text(
-              'Color',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final hex in kMemberPresetColors)
-                  GestureDetector(
-                    onTap: () => setState(() => _colorHex = hex),
-                    child: Container(
-                      width: 30,
-                      height: 30,
-                      decoration: BoxDecoration(
-                        color: parseMemberColor(hex, colorScheme.primary),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: _colorHex == hex
-                              ? colorScheme.onSurface
-                              : Colors.transparent,
-                          width: 2.2,
-                        ),
-                      ),
-                      child: _colorHex == hex
-                          ? const Icon(
-                              Icons.check_rounded,
-                              size: 16,
-                              color: Colors.white,
-                            )
-                          : null,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'Avatar',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final option in kMemberAvatarOptions)
-                  ChoiceChip(
-                    avatar: Icon(option.icon, size: 16),
-                    label: Text(option.label),
-                    selected: _avatarIcon == option.key,
-                    onSelected: (_) {
-                      setState(() => _avatarIcon = option.key);
-                    },
-                  ),
-              ],
+            MemberAppearanceSelector(
+              colorHex: _colorHex,
+              avatarIcon: _avatarIcon,
+              previewName: _nameController.text,
+              iconTileWidth: 68,
+              onColorChanged: (hex) => setState(() => _colorHex = hex),
+              onIconChanged: (key) => setState(() => _avatarIcon = key),
             ),
           ],
         ),

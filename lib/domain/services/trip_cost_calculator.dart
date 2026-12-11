@@ -99,9 +99,20 @@ abstract final class TripCostCalculator {
     required List<String> outboundMemberIds,
     required List<String> returnMemberIds,
     required String driverId,
+    bool allowEmptyDay = false,
   }) {
     final outboundIds = _dedupIds(outboundMemberIds);
     final returnIds = _dedupIds(returnMemberIds);
+
+    if (allowEmptyDay && outboundIds.isEmpty && returnIds.isEmpty) {
+      return const TripCalculationResult(
+        totalCost: 0.0,
+        effectiveDistanceKm: 0.0,
+        sharesByMemberId: {},
+        participantLegs: [],
+        isValid: true,
+      );
+    }
 
     switch (mode) {
       case TripMode.roundTrip:

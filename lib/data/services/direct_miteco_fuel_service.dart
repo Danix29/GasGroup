@@ -40,10 +40,21 @@ class DirectMitecoFuelPriceService implements FuelPriceService {
   })  : _httpClient = httpClient ?? http.Client(),
         _clock = clock ?? DateTime.now;
 
-  /// Official MITECO endpoint returning all land fuel stations in Madrid (28).
+  /// Primary official MITECO endpoint returning all land fuel stations in Madrid (28).
   static final Uri madridProvinceUri = Uri.parse(
+    'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28',
+  );
+
+  /// Secondary MITECO endpoint used if [madridProvinceUri] fails.
+  static final Uri fallbackMadridProvinceUri = Uri.parse(
     'https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/28',
   );
+
+  /// Ordered official MITECO endpoints tried in sequence for province 28.
+  static final List<Uri> madridProvinceEndpoints = <Uri>[
+    madridProvinceUri,
+    fallbackMadridProvinceUri,
+  ];
 
   /// Standard request headers sent to the MITECO REST endpoint.
   static const Map<String, String> requestHeaders = {
@@ -376,42 +387,60 @@ class DirectMitecoFuelPriceService implements FuelPriceService {
   }
 
   Future<_CachedRawStations> _fetchFromMiteco() async {
-    final response = await _httpClient
-        .get(madridProvinceUri, headers: requestHeaders)
-        .timeout(_timeout);
+    Object? lastError;
 
-    if (response.statusCode != 200) {
-      throw http.ClientException(
-        'MITECO HTTP ${response.statusCode}',
-        madridProvinceUri,
-      );
+    for (final endpointUri in madridProvinceEndpoints) {
+      try {
+        final response = await _httpClient
+            .get(endpointUri, headers: requestHeaders)
+            .timeout(_timeout);
+
+        if (response.statusCode != 200) {
+          throw http.ClientException(
+            'MITECO HTTP ${response.statusCode}',
+            endpointUri,
+          );
+        }
+
+        final bodyText = utf8.decode(response.bodyBytes);
+        final decoded = jsonDecode(bodyText);
+        if (decoded is! Map<String, dynamic>) {
+          throw const FormatException(
+            'MITECO payload root must be a JSON object.',
+          );
+        }
+
+        final rawList =
+            decoded['ListaEESSPrecio'] ?? decoded['ListaEESSTerrestres'];
+        if (rawList is! List) {
+          throw const FormatException(
+            'MITECO payload missing ListaEESSPrecio array.',
+          );
+        }
+
+        final rawStations = rawList
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList(growable: false);
+
+        final entry = _CachedRawStations(
+          rawStations: rawStations,
+          fetchedAtUtc: _clock().toUtc(),
+        );
+        _rawCache = entry;
+        return entry;
+      } on Object catch (error) {
+        lastError = error;
+      }
     }
 
-    final bodyText = utf8.decode(response.bodyBytes);
-    final decoded = jsonDecode(bodyText);
-    if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('MITECO payload root must be a JSON object.');
+    if (lastError is Exception) {
+      throw lastError;
     }
-
-    final rawList =
-        decoded['ListaEESSPrecio'] ?? decoded['ListaEESSTerrestres'];
-    if (rawList is! List) {
-      throw const FormatException(
-        'MITECO payload missing ListaEESSPrecio array.',
-      );
-    }
-
-    final rawStations = rawList
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
-
-    final entry = _CachedRawStations(
-      rawStations: rawStations,
-      fetchedAtUtc: _clock().toUtc(),
+    throw http.ClientException(
+      lastError?.toString() ?? 'MITECO endpoints unavailable',
+      madridProvinceUri,
     );
-    _rawCache = entry;
-    return entry;
   }
 
   void _recordSelectedStationSnapshot({

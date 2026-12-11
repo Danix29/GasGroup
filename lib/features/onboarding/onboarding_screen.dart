@@ -8,8 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/pin_hasher.dart';
+import '../../core/widgets/member_appearance_picker.dart';
 import '../../domain/models/fuel_models.dart';
 import '../../domain/models/group_models.dart';
+import '../today/today_shared_widgets.dart';
 
 enum _OnboardingStep {
   landing,
@@ -27,45 +29,6 @@ class _FriendDraft {
   final TextEditingController controller;
   String colorHex;
   String avatarIcon;
-}
-
-const List<String> _presetMemberColors = [
-  '#2563EB',
-  '#10B981',
-  '#F59E0B',
-  '#EC4899',
-  '#8B5CF6',
-  '#06B6D4',
-  '#EF4444',
-  '#84CC16',
-];
-
-const List<({String key, IconData icon, String label})> _presetAvatars = [
-  (key: 'directions_car', icon: Icons.directions_car_rounded, label: 'Coche'),
-  (key: 'face', icon: Icons.face_rounded, label: 'Cara'),
-  (key: 'school', icon: Icons.school_rounded, label: 'Uni'),
-  (key: 'bolt', icon: Icons.bolt_rounded, label: 'Rayo'),
-  (key: 'star', icon: Icons.star_rounded, label: 'Estrella'),
-  (key: 'person', icon: Icons.person_rounded, label: 'Persona'),
-];
-
-IconData _iconForAvatarKey(String key) {
-  for (final option in _presetAvatars) {
-    if (option.key == key) return option.icon;
-  }
-  return Icons.person_rounded;
-}
-
-Color _parseMemberColor(String hex, Color fallback) {
-  final cleaned = hex.trim().replaceFirst('#', '');
-  if (cleaned.length == 6) {
-    final value = int.tryParse('FF$cleaned', radix: 16);
-    if (value != null) return Color(value);
-  } else if (cleaned.length == 8) {
-    final value = int.tryParse(cleaned, radix: 16);
-    if (value != null) return Color(value);
-  }
-  return fallback;
 }
 
 double? _parsePositiveDecimal(String raw) {
@@ -121,8 +84,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final TextEditingController _driverNameController = TextEditingController();
   final TextEditingController _driverPinController = TextEditingController();
   FuelType _selectedFuelType = FuelType.gasolina95;
-  String _driverColorHex = _presetMemberColors.first;
-  String _driverAvatarIcon = _presetAvatars.first.key;
+  String _driverColorHex = kMemberColorPalette.first;
+  String _driverAvatarIcon = kMemberAvatarIcons.keys.first;
   late final List<_FriendDraft> _friendDrafts;
 
   // Join-group controllers and state.
@@ -139,10 +102,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   _FriendDraft _createFriendDraft(int index) {
+    final iconKeys = kMemberAvatarIcons.keys.toList(growable: false);
     final colorHex =
-        _presetMemberColors[(index + 1) % _presetMemberColors.length];
-    final avatarIcon =
-        _presetAvatars[(index + 1) % _presetAvatars.length].key;
+        kMemberColorPalette[(index + 1) % kMemberColorPalette.length];
+    final avatarIcon = iconKeys[(index + 1) % iconKeys.length];
     return _FriendDraft(
       controller: TextEditingController(),
       colorHex: colorHex,
@@ -184,17 +147,35 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     });
   }
 
-  void _cycleFriendAppearance(int index) {
+  Future<void> _pickDriverAppearance() async {
+    final result = await showMemberAppearancePicker(
+      context,
+      initialColorHex: _driverColorHex,
+      initialIconKey: _driverAvatarIcon,
+      title: 'Icono y color del conductor',
+    );
+    if (result == null || !mounted) return;
     setState(() {
-      final draft = _friendDrafts[index];
-      final nextColorIndex =
-          (_presetMemberColors.indexOf(draft.colorHex) + 1) %
-              _presetMemberColors.length;
-      final nextAvatarIndex =
-          (_presetAvatars.indexWhere((a) => a.key == draft.avatarIcon) + 1) %
-              _presetAvatars.length;
-      draft.colorHex = _presetMemberColors[nextColorIndex];
-      draft.avatarIcon = _presetAvatars[nextAvatarIndex].key;
+      _driverColorHex = result.colorHex;
+      _driverAvatarIcon = result.avatarIcon;
+    });
+  }
+
+  Future<void> _pickFriendAppearance(int index) async {
+    final draft = _friendDrafts[index];
+    final rawName = draft.controller.text.trim();
+    final result = await showMemberAppearancePicker(
+      context,
+      initialColorHex: draft.colorHex,
+      initialIconKey: draft.avatarIcon,
+      title: rawName.isEmpty
+          ? 'Icono y color de Amigo ${index + 1}'
+          : 'Icono y color de $rawName',
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      draft.colorHex = result.colorHex;
+      draft.avatarIcon = result.avatarIcon;
     });
   }
 
@@ -611,55 +592,55 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _driverNameController,
-                    textCapitalization: TextCapitalization.words,
-                    decoration: const InputDecoration(
-                      labelText: 'Tu nombre (Conductor)',
-                      hintText: 'Ej. Carlos',
-                      prefixIcon: Icon(Icons.person_outline_rounded),
-                    ),
-                    validator: (value) {
-                      if (value == null || value.trim().isEmpty) {
-                        return 'Introduce el nombre del conductor';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Color y avatar',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      for (final hex in _presetMemberColors)
-                        _ColorSwatchChip(
-                          color: _parseMemberColor(hex, colorScheme.primary),
-                          selected: _driverColorHex == hex,
-                          onTap: () => setState(() => _driverColorHex = hex),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: EditableMemberAvatarBadge(
+                          key: const ValueKey('driver_appearance_button'),
+                          colorHex: _driverColorHex,
+                          avatarIcon: _driverAvatarIcon,
+                          radius: 22,
+                          onTap: _pickDriverAppearance,
                         ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final option in _presetAvatars)
-                        ChoiceChip(
-                          avatar: Icon(option.icon, size: 18),
-                          label: Text(option.label),
-                          selected: _driverAvatarIcon == option.key,
-                          onSelected: (_) {
-                            setState(() => _driverAvatarIcon = option.key);
-                          },
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            TextFormField(
+                              controller: _driverNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Tu nombre (Conductor)',
+                                hintText: 'Ej. Carlos',
+                                prefixIcon: Icon(Icons.person_outline_rounded),
+                              ),
+                              validator: (value) {
+                                if (value == null || value.trim().isEmpty) {
+                                  return 'Introduce el nombre del conductor';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 4),
+                            TextButton.icon(
+                              onPressed: _pickDriverAppearance,
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                              ),
+                              icon: const Icon(Icons.palette_outlined, size: 16),
+                              label: const Text('Elegir icono y color'),
+                            ),
+                          ],
                         ),
+                      ),
                     ],
                   ),
                 ],
@@ -691,7 +672,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     ],
                   ),
                   Text(
-                    'Puedes dejar filas vacías o añadir más personas después en Ajustes.',
+                    'Toca el avatar de cada persona para elegir su icono y color.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
@@ -702,15 +683,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(20),
-                            onTap: () => _cycleFriendAppearance(i),
-                            child: _MemberAvatarBadge(
-                              colorHex: _friendDrafts[i].colorHex,
-                              avatarIcon: _friendDrafts[i].avatarIcon,
-                              radius: 20,
-                            ),
+                          padding: const EdgeInsets.only(top: 5),
+                          child: EditableMemberAvatarBadge(
+                            key: ValueKey('friend_appearance_button_$i'),
+                            colorHex: _friendDrafts[i].colorHex,
+                            avatarIcon: _friendDrafts[i].avatarIcon,
+                            radius: 20,
+                            onTap: () => _pickFriendAppearance(i),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -1068,71 +1047,6 @@ class _OptionPathCard extends StatelessWidget {
   }
 }
 
-class _ColorSwatchChip extends StatelessWidget {
-  const _ColorSwatchChip({
-    required this.color,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final Color color;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: color,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: selected
-                ? Theme.of(context).colorScheme.onSurface
-                : Colors.transparent,
-            width: 2.5,
-          ),
-        ),
-        child: selected
-            ? const Icon(Icons.check_rounded, size: 18, color: Colors.white)
-            : null,
-      ),
-    );
-  }
-}
-
-class _MemberAvatarBadge extends StatelessWidget {
-  const _MemberAvatarBadge({
-    required this.colorHex,
-    required this.avatarIcon,
-    this.radius = 22,
-  });
-
-  final String colorHex;
-  final String avatarIcon;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = _parseMemberColor(
-      colorHex,
-      Theme.of(context).colorScheme.primary,
-    );
-    return CircleAvatar(
-      radius: radius,
-      backgroundColor: color.withValues(alpha: 0.18),
-      child: Icon(
-        _iconForAvatarKey(avatarIcon),
-        color: color,
-        size: radius,
-      ),
-    );
-  }
-}
-
 class _MemberSelectCard extends StatelessWidget {
   const _MemberSelectCard({
     required this.member,
@@ -1167,9 +1081,10 @@ class _MemberSelectCard extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
-              _MemberAvatarBadge(
+              MemberAvatarBadge(
                 colorHex: member.colorHex,
                 avatarIcon: member.avatarIcon,
+                radius: 22,
               ),
               const SizedBox(width: 12),
               Expanded(

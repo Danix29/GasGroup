@@ -2,9 +2,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/currency_format.dart';
+import '../../core/widgets/member_appearance_picker.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/trip_models.dart';
 import '../../domain/services/trip_cost_calculator.dart';
+
+export '../../core/widgets/member_appearance_picker.dart'
+    show kMemberAvatarIcons, kMemberColorPalette, parseMemberColor, resolveMemberAvatarIcon;
 
 const List<String> _weekdaysShortEs = [
   'Lun',
@@ -32,47 +36,10 @@ const List<String> _monthsShortEs = [
 ];
 
 /// Preset member badge hex colors shared across onboarding and member settings.
-const List<String> kMemberPresetColors = [
-  '#2563EB',
-  '#10B981',
-  '#F59E0B',
-  '#EC4899',
-  '#8B5CF6',
-  '#06B6D4',
-  '#EF4444',
-  '#84CC16',
-];
-
-/// Preset member avatar icon options shared across onboarding and settings.
-const List<({String key, IconData icon, String label})> kMemberAvatarOptions = [
-  (key: 'directions_car', icon: Icons.directions_car_rounded, label: 'Coche'),
-  (key: 'face', icon: Icons.face_rounded, label: 'Cara'),
-  (key: 'school', icon: Icons.school_rounded, label: 'Uni'),
-  (key: 'bolt', icon: Icons.bolt_rounded, label: 'Rayo'),
-  (key: 'star', icon: Icons.star_rounded, label: 'Estrella'),
-  (key: 'person', icon: Icons.person_rounded, label: 'Persona'),
-];
-
-/// Parses a `#RRGGBB` or `#AARRGGBB` hex color string with a safe [fallback].
-Color parseMemberColor(String hex, Color fallback) {
-  final cleaned = hex.trim().replaceFirst('#', '');
-  if (cleaned.length == 6) {
-    final value = int.tryParse('FF$cleaned', radix: 16);
-    if (value != null) return Color(value);
-  } else if (cleaned.length == 8) {
-    final value = int.tryParse(cleaned, radix: 16);
-    if (value != null) return Color(value);
-  }
-  return fallback;
-}
+const List<String> kMemberPresetColors = kMemberColorPalette;
 
 /// Resolves the Material icon matching a persisted `members.avatar_icon` key.
-IconData iconForMemberAvatar(String key) {
-  for (final option in kMemberAvatarOptions) {
-    if (option.key == key) return option.icon;
-  }
-  return Icons.person_rounded;
-}
+IconData iconForMemberAvatar(String key) => resolveMemberAvatarIcon(key);
 
 /// Formats [date] as `'Jue 11 Dic'` in Spanish.
 String formatSpanishShortDate(DateTime date) {
@@ -435,7 +402,27 @@ class TripCostPreviewBanner extends StatelessWidget {
           const SizedBox(height: 10),
           Divider(height: 1, color: ext.subtleBorderColor),
           const SizedBox(height: 10),
-          if (isSoloDriver)
+          if (participantLegs.isEmpty)
+            Row(
+              children: [
+                Icon(
+                  Icons.event_busy_rounded,
+                  size: 18,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Sin viaje hoy · 0,00 € (no fue nadie)',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          else if (isSoloDriver)
             Row(
               children: [
                 Icon(

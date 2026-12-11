@@ -8,6 +8,7 @@ import '../../data/repositories/trip_repository.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/trip_models.dart';
 import '../../domain/services/trip_cost_calculator.dart';
+import '../profile/member_profile_sheet.dart';
 import 'fuel_banner.dart';
 import 'monthly_glance_card.dart';
 import 'special_trip_sheet.dart';
@@ -80,6 +81,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   }
 
   void _applyExistingStandardTrip(Trip trip) {
+    if (trip.isNoTrip) {
+      _mode = trip.mode == TripMode.custom ? TripMode.roundTrip : trip.mode;
+      _splitByLeg = false;
+      _outboundSelectedIds = <String>{};
+      _returnSelectedIds = <String>{};
+      return;
+    }
+
     final outboundIds = <String>{};
     final returnIds = <String>{};
 
@@ -166,6 +175,29 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         final merged = _outboundSelectedIds.union(_returnSelectedIds);
         _outboundSelectedIds = Set<String>.from(merged);
         _returnSelectedIds = Set<String>.from(merged);
+      }
+    });
+  }
+
+  void _toggleNoRidersToday({
+    required bool isCurrentlyNoRiders,
+    required List<Member> selectableMembers,
+  }) {
+    setState(() {
+      if (isCurrentlyNoRiders) {
+        final restored = selectableMembers
+            .where((m) => m.isActive)
+            .map((m) => m.id)
+            .toSet();
+        final fallbackIds = restored.isNotEmpty
+            ? restored
+            : selectableMembers.map((m) => m.id).toSet();
+        _outboundSelectedIds = Set<String>.from(fallbackIds);
+        _returnSelectedIds = Set<String>.from(fallbackIds);
+      } else {
+        _splitByLeg = false;
+        _outboundSelectedIds = <String>{};
+        _returnSelectedIds = <String>{};
       }
     });
   }
@@ -331,11 +363,18 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       outboundMemberIds: orderedOutboundIds,
       returnMemberIds: effectiveReturnIds,
       driverId: driverId,
+      allowEmptyDay: true,
     );
 
-    final effectiveCardDistance = _mode == TripMode.roundTrip
-        ? group.baseDistanceKm
-        : group.baseDistanceKm / 2.0;
+    final isNoTripSelected = calculation.isValid &&
+        calculation.participantLegs.isEmpty &&
+        calculation.totalCost == 0.0;
+
+    final effectiveCardDistance = isNoTripSelected
+        ? 0.0
+        : (_mode == TripMode.roundTrip
+            ? group.baseDistanceKm
+            : group.baseDistanceKm / 2.0);
 
     final showUseLivePriceButton = useFrozenTripPrice &&
         !isMonthClosed &&
@@ -355,6 +394,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
               groupName: group.name,
               activeMember: activeMember,
               viewRole: viewRole,
+              onOpenProfile: activeMember != null
+                  ? () => showMemberProfileSheet(context)
+                  : null,
               onToggleRolePreview: activeMember?.isDriver == true
                   ? () {
                       final next = viewRole == ActiveViewRole.driver
@@ -595,6 +637,31 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                             ),
                           ),
                         ],
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FilterChip(
+                            key: const ValueKey('no_riders_today_button'),
+                            selected: isNoTripSelected,
+                            showCheckmark: false,
+                            avatar: Icon(
+                              isNoTripSelected
+                                  ? Icons.check_circle_rounded
+                                  : Icons.event_busy_rounded,
+                              size: 17,
+                              color: isNoTripSelected
+                                  ? colorScheme.primary
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                            label: const Text('Hoy no fue nadie'),
+                            onSelected: isMonthClosed || _isSaving
+                                ? null
+                                : (_) => _toggleNoRidersToday(
+                                      isCurrentlyNoRiders: isNoTripSelected,
+                                      selectableMembers: selectableMembers,
+                                    ),
+                          ),
+                        ),
                       ],
                       const SizedBox(height: 12),
                       TripCostPreviewBanner(
@@ -654,9 +721,13 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                       : Icons.check_rounded,
                                 ),
                           label: Text(
-                            existingStandardTrip != null
-                                ? 'Actualizar viaje'
-                                : 'Guardar viaje',
+                            isNoTripSelected
+                                ? (existingStandardTrip != null
+                                    ? 'Actualizar: no fue nadie'
+                                    : 'Guardar: no fue nadie')
+                                : (existingStandardTrip != null
+                                    ? 'Actualizar viaje'
+                                    : 'Guardar viaje'),
                           ),
                         ),
                       ),
@@ -724,16 +795,20 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         )
         .toList(growable: false);
 
+    final isNoTrip =
+        participants.isEmpty && calculation.totalCost == 0.0;
+
     final trip = Trip(
       id: existingStandardTrip?.id ?? '',
       groupId: group.id,
       tripDate: selectedDate,
       isSpecial: false,
       mode: _mode,
-      distanceKm: calculation.effectiveDistanceKm,
+      distanceKm: isNoTrip ? 0.0 : calculation.effectiveDistanceKm,
       fuelPricePerL: effectiveFuelPrice,
       fuelSourceLabel: effectiveFuelSourceLabel,
-      totalCost: calculation.totalCost,
+      totalCost: isNoTrip ? 0.0 : calculation.totalCost,
+      notes: isNoTrip ? 'Sin viaje' : null,
       createdBy: existingStandardTrip?.createdBy ??
           (actorId.isEmpty ? null : actorId),
       updatedBy: actorId.isEmpty ? null : actorId,
@@ -755,9 +830,11 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       messenger?.showSnackBar(
         SnackBar(
           content: Text(
-            existingStandardTrip != null
-                ? 'Viaje actualizado correctamente'
-                : 'Viaje guardado correctamente',
+            isNoTrip
+                ? 'Día guardado: hoy no fue nadie'
+                : (existingStandardTrip != null
+                    ? 'Viaje actualizado correctamente'
+                    : 'Viaje guardado correctamente'),
           ),
         ),
       );
@@ -786,12 +863,14 @@ class _TodayHeader extends StatelessWidget {
     required this.groupName,
     required this.activeMember,
     required this.viewRole,
+    required this.onOpenProfile,
     required this.onToggleRolePreview,
   });
 
   final String groupName;
   final Member? activeMember;
   final ActiveViewRole viewRole;
+  final VoidCallback? onOpenProfile;
   final VoidCallback? onToggleRolePreview;
 
   @override
@@ -800,14 +879,17 @@ class _TodayHeader extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final isDriverView = viewRole == ActiveViewRole.driver;
     final roleColor = isDriverView ? colorScheme.primary : colorScheme.tertiary;
+    final memberColor = activeMember != null
+        ? parseMemberColor(activeMember!.colorHex, colorScheme.primary)
+        : colorScheme.primary;
 
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
+        Row(
+          children: [
+            Expanded(
+              child: Text(
                 groupName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -815,54 +897,106 @@ class _TodayHeader extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              if (activeMember != null) ...[
-                const SizedBox(height: 2),
-                Text(
-                  'Sesión: ${activeMember!.name}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: onToggleRolePreview,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-              decoration: BoxDecoration(
-                color: roleColor.withValues(alpha: 0.14),
+            ),
+            const SizedBox(width: 8),
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: roleColor.withValues(alpha: 0.35)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    isDriverView
-                        ? Icons.directions_car_rounded
-                        : Icons.person_rounded,
-                    size: 15,
-                    color: roleColor,
+                onTap: onToggleRolePreview,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    isDriverView ? 'Vista Conductor' : 'Vista Pasajero',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: roleColor,
-                      fontWeight: FontWeight.w700,
+                  decoration: BoxDecoration(
+                    color: roleColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: roleColor.withValues(alpha: 0.35),
                     ),
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isDriverView
+                            ? Icons.directions_car_rounded
+                            : Icons.person_rounded,
+                        size: 15,
+                        color: roleColor,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        isDriverView ? 'Vista Conductor' : 'Vista Pasajero',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: roleColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (activeMember != null) ...[
+          const SizedBox(height: 6),
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: const ValueKey('today_profile_chip'),
+              borderRadius: BorderRadius.circular(999),
+              onTap: onOpenProfile,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+                decoration: BoxDecoration(
+                  color: memberColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: memberColor.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MemberAvatarBadge(
+                      colorHex: activeMember!.colorHex,
+                      avatarIcon: activeMember!.avatarIcon,
+                      radius: 12,
+                    ),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        activeMember!.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '· Mi perfil',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 16,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
+        ],
       ],
     );
   }
