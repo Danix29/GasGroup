@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -184,8 +186,19 @@ class SessionNotifier extends Notifier<SessionState> {
     required String groupId,
     required String memberId,
   }) async {
+    final previousGroupId = state.groupId;
+    final groupChanged = previousGroupId != null &&
+        previousGroupId.isNotEmpty &&
+        previousGroupId != groupId;
+
     state = SessionState(groupId: groupId, memberId: memberId);
+
     final store = ref.read(localPrefsStoreProvider);
+    if (groupChanged && ref.mounted) {
+      await ref
+          .read(activeViewRoleOverrideProvider.notifier)
+          .setRoleOverride(null);
+    }
     await store.setActiveGroupId(groupId);
     await store.setActiveMemberId(memberId);
   }
@@ -197,7 +210,13 @@ class SessionNotifier extends Notifier<SessionState> {
 
   Future<void> clearSession() async {
     state = const SessionState();
-    await ref.read(localPrefsStoreProvider).clearSession();
+    final store = ref.read(localPrefsStoreProvider);
+    if (ref.mounted) {
+      await ref
+          .read(activeViewRoleOverrideProvider.notifier)
+          .setRoleOverride(null);
+    }
+    await store.clearSession();
   }
 }
 
@@ -382,7 +401,53 @@ final activityLogsProvider = StreamProvider<List<ActivityLogEntry>>((ref) {
 });
 
 /// Live (or cached-fallback) Madrid fuel prices for the active group's fuel & station.
-final liveFuelProvider = FutureProvider<FuelFetchResult>((ref) {
+final liveFuelProvider = FutureProvider<FuelFetchResult>((ref) async {
+  final groupId = ref.watch(sessionProvider.select((s) => s.groupId));
+  final hasGroup = groupId != null && groupId.isNotEmpty;
+  final fuelPriceService = ref.watch(fuelPriceServiceProvider);
+
+  if (hasGroup) {
+    var isDisposed = false;
+    final asyncGroup = ref.read(currentGroupProvider);
+    final isLoadingTargetGroup = !asyncGroup.hasError &&
+        (!asyncGroup.hasValue ||
+            (asyncGroup.isLoading && asyncGroup.value?.id != groupId));
+    if (isLoadingTargetGroup) {
+      final waiter = Completer<void>();
+      final sub = ref.listen<AsyncValue<GroupConfig?>>(
+        currentGroupProvider,
+        (_, next) {
+          if (waiter.isCompleted) return;
+          if (next.hasError ||
+              (next.hasValue &&
+                  (!next.isLoading || next.value?.id == groupId))) {
+            waiter.complete();
+          }
+        },
+      );
+      ref.onDispose(() {
+        isDisposed = true;
+        if (!sub.closed) sub.close();
+        if (!waiter.isCompleted) waiter.complete();
+      });
+      unawaited(
+        ref.watch(currentGroupProvider.future).then<void>(
+          (_) {
+            if (!waiter.isCompleted) waiter.complete();
+          },
+          onError: (Object _) {
+            if (!waiter.isCompleted) waiter.complete();
+          },
+        ),
+      );
+      await waiter.future;
+      if (!sub.closed) sub.close();
+      if (isDisposed || !ref.mounted) {
+        return Completer<FuelFetchResult>().future;
+      }
+    }
+  }
+
   final fuelConfig = ref.watch(
     currentGroupProvider.select(
       (asyncGroup) => (
@@ -392,10 +457,10 @@ final liveFuelProvider = FutureProvider<FuelFetchResult>((ref) {
     ),
   );
 
-  return ref.watch(fuelPriceServiceProvider).fetchMadridStations(
-        fuelType: fuelConfig.fuelType,
-        selectedStationId: fuelConfig.stationId,
-      );
+  return fuelPriceService.fetchMadridStations(
+    fuelType: fuelConfig.fuelType,
+    selectedStationId: fuelConfig.stationId,
+  );
 });
 
 /// Historical daily price snapshots for a given station, fuel type, and lookback window.

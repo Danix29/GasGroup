@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gasgroup/app/providers.dart';
@@ -23,6 +25,10 @@ class _MockSettlementRepository extends Mock implements SettlementRepository {}
 class _MockFuelPriceService extends Mock implements FuelPriceService {}
 
 void main() {
+  setUpAll(() {
+    registerFallbackValue(FuelType.gasolina95);
+  });
+
   const groupId = 'group-1';
   const driverId = 'member-driver';
   const anaId = 'member-ana';
@@ -134,8 +140,83 @@ void main() {
 
         await container.read(sessionProvider.notifier).clearSession();
         expect(container.read(sessionProvider).isConfigured, isFalse);
+        expect(container.read(activeViewRoleOverrideProvider), isNull);
         expect(store.activeGroupId, isNull);
         expect(store.activeMemberId, isNull);
+        expect(store.activeViewRoleOverride, isNull);
+      },
+    );
+
+    test(
+      'SessionNotifier clears activeViewRoleOverrideProvider on clearSession and on group change in setSession',
+      () async {
+        final store = await createPrefsStore();
+        await store.setActiveGroupId(groupId);
+        await store.setActiveMemberId(driverId);
+        await store.setActiveViewRoleOverride(ActiveViewRole.passenger);
+
+        final groupRepo = _MockGroupRepository();
+        when(() => groupRepo.watchGroup(any()))
+            .thenAnswer((_) => Stream.value(sampleGroup));
+        when(() => groupRepo.watchMembers(any()))
+            .thenAnswer((_) => Stream.value(sampleMembers));
+
+        final container = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(store),
+            groupRepositoryProvider.overrideWithValue(groupRepo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final roleChanges = <ActiveViewRole?>[];
+        final sub = container.listen(
+          activeViewRoleOverrideProvider,
+          (_, next) => roleChanges.add(next),
+          fireImmediately: true,
+        );
+        final memberSub = container.listen(groupMembersProvider, (_, _) {});
+        addTearDown(() {
+          sub.close();
+          memberSub.close();
+        });
+
+        await container.read(groupMembersProvider.future);
+        expect(
+          container.read(activeViewRoleOverrideProvider),
+          ActiveViewRole.passenger,
+        );
+        expect(
+          container.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
+
+        // Switching groups resets the override both in memory and LocalPrefsStore.
+        await container
+            .read(sessionProvider.notifier)
+            .setSession(groupId: 'group-2', memberId: driverId);
+
+        expect(container.read(activeViewRoleOverrideProvider), isNull);
+        expect(store.activeViewRoleOverride, isNull);
+        expect(container.read(effectiveViewRoleProvider), ActiveViewRole.driver);
+        expect(roleChanges.last, isNull);
+
+        // Re-apply an override and verify clearSession resets in memory too.
+        await container
+            .read(activeViewRoleOverrideProvider.notifier)
+            .setRoleOverride(ActiveViewRole.passenger);
+        expect(
+          container.read(activeViewRoleOverrideProvider),
+          ActiveViewRole.passenger,
+        );
+
+        await container.read(sessionProvider.notifier).clearSession();
+        expect(container.read(activeViewRoleOverrideProvider), isNull);
+        expect(store.activeViewRoleOverride, isNull);
+        expect(
+          container.read(effectiveViewRoleProvider),
+          ActiveViewRole.passenger,
+        );
       },
     );
 
@@ -235,6 +316,235 @@ void main() {
           container.read(effectiveViewRoleProvider),
           ActiveViewRole.passenger,
         );
+      },
+    );
+
+    test(
+      'liveFuelProvider does not fetch gasolina95 while currentGroupProvider is loading a gasoleoA group',
+      () async {
+        final store = await createPrefsStore();
+        const dieselGroupId = 'group-diesel';
+        await store.setActiveGroupId(dieselGroupId);
+        await store.setActiveMemberId(driverId);
+
+        final groupController = StreamController<GroupConfig?>();
+        addTearDown(groupController.close);
+
+        final groupRepo = _MockGroupRepository();
+        final fuelService = _MockFuelPriceService();
+
+        when(() => groupRepo.watchGroup(dieselGroupId))
+            .thenAnswer((_) => groupController.stream);
+        when(
+          () => fuelService.fetchMadridStations(
+            fuelType: FuelType.gasoleoA,
+            selectedStationId: '2002',
+          ),
+        ).thenAnswer(
+          (_) async => FuelFetchResult(
+            stations: const [
+              FuelStation(
+                stationId: '2002',
+                name: 'Repsol Alcalá',
+                address: 'Vía Complutense 44',
+                municipality: 'Alcalá de Henares',
+                price: 1.429,
+                schedule: '24H',
+              ),
+            ],
+            municipalityAverages: const {'ALCALÁ DE HENARES': 1.429},
+            isFromCache: false,
+            fetchedAt: DateTime.utc(2026, 12, 11, 10, 0),
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(store),
+            groupRepositoryProvider.overrideWithValue(groupRepo),
+            fuelPriceServiceProvider.overrideWithValue(fuelService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final sub = container.listen(liveFuelProvider, (_, _) {});
+        addTearDown(sub.close);
+
+        final fuelFuture = container.read(liveFuelProvider.future);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // Must not call fetchMadridStations with default gasolina95 while loading.
+        verifyNever(
+          () => fuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: any(named: 'selectedStationId'),
+          ),
+        );
+        verifyNever(
+          () => fuelService.fetchMadridStations(
+            fuelType: any(named: 'fuelType'),
+            selectedStationId: any(named: 'selectedStationId'),
+          ),
+        );
+
+        groupController.add(
+          const GroupConfig(
+            id: dieselGroupId,
+            inviteCode: 'GAS-777',
+            name: 'Grupo Diésel',
+            fuelType: FuelType.gasoleoA,
+            stationId: '2002',
+            stationName: 'Repsol Alcalá',
+          ),
+        );
+
+        final result = await fuelFuture;
+        expect(result.stations.single.stationId, '2002');
+        expect(result.stations.single.price, 1.429);
+
+        verifyNever(
+          () => fuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: any(named: 'selectedStationId'),
+          ),
+        );
+        verify(
+          () => fuelService.fetchMadridStations(
+            fuelType: FuelType.gasoleoA,
+            selectedStationId: '2002',
+          ),
+        ).called(1);
+      },
+    );
+
+    test(
+      'liveFuelProvider immediately fetches defaults during onboarding and on offline startup error',
+      () async {
+        // Onboarding: groupId == null fetches gasolina95 immediately.
+        final onboardingStore = await createPrefsStore();
+        final onboardingFuelService = _MockFuelPriceService();
+        final fallbackResult = FuelFetchResult(
+          stations: const [
+            FuelStation(
+              stationId: '1001',
+              name: 'Plenoil Torrejón',
+              address: 'Av. Constitución 12',
+              municipality: 'Torrejón de Ardoz',
+              price: 1.489,
+              schedule: '24H',
+            ),
+          ],
+          municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.489},
+          isFromCache: true,
+          fetchedAt: DateTime.utc(2026, 12, 11, 9, 0),
+        );
+        when(
+          () => onboardingFuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: null,
+          ),
+        ).thenAnswer((_) async => fallbackResult);
+
+        final onboardingContainer = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(onboardingStore),
+            fuelPriceServiceProvider.overrideWithValue(onboardingFuelService),
+          ],
+        );
+        addTearDown(onboardingContainer.dispose);
+
+        final onboardingSub =
+            onboardingContainer.listen(liveFuelProvider, (_, _) {});
+        addTearDown(onboardingSub.close);
+
+        final onboardingFuel =
+            await onboardingContainer.read(liveFuelProvider.future);
+        expect(onboardingFuel.isFromCache, isTrue);
+        verify(
+          () => onboardingFuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: null,
+          ),
+        ).called(1);
+
+        // Offline startup error: currentGroupProvider hasError proceeds immediately.
+        final offlineStore = await createPrefsStore();
+        await offlineStore.setActiveGroupId(groupId);
+        await offlineStore.setActiveMemberId(driverId);
+
+        final offlineGroupRepo = _MockGroupRepository();
+        final offlineFuelService = _MockFuelPriceService();
+        when(() => offlineGroupRepo.watchGroup(groupId))
+            .thenAnswer((_) => Stream<GroupConfig?>.error(Exception('offline')));
+        when(
+          () => offlineFuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: null,
+          ),
+        ).thenAnswer((_) async => fallbackResult);
+
+        final offlineContainer = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(offlineStore),
+            groupRepositoryProvider.overrideWithValue(offlineGroupRepo),
+            fuelPriceServiceProvider.overrideWithValue(offlineFuelService),
+          ],
+        );
+        addTearDown(offlineContainer.dispose);
+
+        final groupSub =
+            offlineContainer.listen(currentGroupProvider, (_, _) {});
+        addTearDown(groupSub.close);
+        await Future<void>.delayed(Duration.zero);
+        expect(offlineContainer.read(currentGroupProvider).hasError, isTrue);
+
+        final fuelSub = offlineContainer.listen(liveFuelProvider, (_, _) {});
+        addTearDown(fuelSub.close);
+        final offlineFuel =
+            await offlineContainer.read(liveFuelProvider.future);
+        expect(offlineFuel.isFromCache, isTrue);
+        verify(
+          () => offlineFuelService.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: null,
+          ),
+        ).called(1);
+
+        // Also verify starting liveFuelProvider while group is loading and then
+        // receiving a stream error resolves immediately without blocking on retries.
+        final loadingErrorController = StreamController<GroupConfig?>();
+        addTearDown(loadingErrorController.close);
+        final loadingErrorRepo = _MockGroupRepository();
+        final loadingErrorFuel = _MockFuelPriceService();
+        when(() => loadingErrorRepo.watchGroup(groupId))
+            .thenAnswer((_) => loadingErrorController.stream);
+        when(
+          () => loadingErrorFuel.fetchMadridStations(
+            fuelType: FuelType.gasolina95,
+            selectedStationId: null,
+          ),
+        ).thenAnswer((_) async => fallbackResult);
+
+        final loadingErrorContainer = ProviderContainer(
+          overrides: [
+            localPrefsStoreProvider.overrideWithValue(offlineStore),
+            groupRepositoryProvider.overrideWithValue(loadingErrorRepo),
+            fuelPriceServiceProvider.overrideWithValue(loadingErrorFuel),
+          ],
+        );
+        addTearDown(loadingErrorContainer.dispose);
+
+        final loadingErrorSub =
+            loadingErrorContainer.listen(liveFuelProvider, (_, _) {});
+        addTearDown(loadingErrorSub.close);
+        final loadingErrorFuture =
+            loadingErrorContainer.read(liveFuelProvider.future);
+        await Future<void>.delayed(Duration.zero);
+
+        loadingErrorController.addError(Exception('offline'));
+        final recoveredFallback =
+            await loadingErrorFuture.timeout(const Duration(seconds: 2));
+        expect(recoveredFallback.isFromCache, isTrue);
       },
     );
 

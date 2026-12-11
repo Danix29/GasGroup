@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
@@ -6,6 +8,180 @@ import 'package:mocktail/mocktail.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class _MockTripDataSource extends Mock implements TripDataSource {}
+
+class _FakePostgrestTransformBuilder<T> extends Fake
+    implements PostgrestTransformBuilder<T> {
+  _FakePostgrestTransformBuilder(this._resultFactory);
+
+  final Future<T> Function() _resultFactory;
+
+  @override
+  PostgrestTransformBuilder<PostgrestList> select([String columns = '*']) {
+    return _FakePostgrestTransformBuilder<PostgrestList>(
+      () async {
+        final result = await _resultFactory();
+        if (result is PostgrestList) return result;
+        if (result is PostgrestMap) return <PostgrestMap>[result];
+        return (result as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      },
+    );
+  }
+
+  @override
+  PostgrestTransformBuilder<PostgrestMap> single() {
+    return _FakePostgrestTransformBuilder<PostgrestMap>(
+      () async {
+        final result = await _resultFactory();
+        if (result is PostgrestMap) return result;
+        final list = result as List;
+        return Map<String, dynamic>.from(list.single as Map);
+      },
+    );
+  }
+
+  @override
+  PostgrestTransformBuilder<T> order(
+    String column, {
+    bool ascending = false,
+    bool nullsFirst = false,
+    String? referencedTable,
+  }) {
+    return this;
+  }
+
+  @override
+  Future<R> then<R>(
+    FutureOr<R> Function(T value) onValue, {
+    Function? onError,
+  }) {
+    return _resultFactory().then(onValue, onError: onError);
+  }
+
+  @override
+  Future<T> catchError(
+    Function onError, {
+    bool Function(Object error)? test,
+  }) {
+    return _resultFactory().catchError(onError, test: test);
+  }
+
+  @override
+  Future<T> whenComplete(FutureOr<void> Function() action) {
+    return _resultFactory().whenComplete(action);
+  }
+
+  @override
+  Stream<T> asStream() => _resultFactory().asStream();
+
+  @override
+  Future<T> timeout(Duration timeLimit, {FutureOr<T> Function()? onTimeout}) {
+    return _resultFactory().timeout(timeLimit, onTimeout: onTimeout);
+  }
+}
+
+class _FakePostgrestFilterBuilder<T> extends _FakePostgrestTransformBuilder<T>
+    implements PostgrestFilterBuilder<T> {
+  _FakePostgrestFilterBuilder(super._resultFactory);
+
+  @override
+  PostgrestFilterBuilder<T> eq(String column, Object value) => this;
+
+  @override
+  PostgrestFilterBuilder<T> gte(String column, Object value) => this;
+
+  @override
+  PostgrestFilterBuilder<T> lte(String column, Object value) => this;
+}
+
+class _FakeSupabaseQueryBuilder extends Fake implements SupabaseQueryBuilder {
+  _FakeSupabaseQueryBuilder({
+    this.onInsert,
+    this.onSelectTrips,
+  });
+
+  final Future<dynamic> Function(Object values)? onInsert;
+  final Future<PostgrestList> Function()? onSelectTrips;
+
+  @override
+  PostgrestFilterBuilder<PostgrestList> select([String columns = '*']) {
+    return _FakePostgrestFilterBuilder<PostgrestList>(
+      () => onSelectTrips!(),
+    );
+  }
+
+  @override
+  PostgrestFilterBuilder<dynamic> insert(
+    Object values, {
+    bool defaultToNull = true,
+  }) {
+    return _FakePostgrestFilterBuilder<dynamic>(
+      () => onInsert!(values),
+    );
+  }
+}
+
+class _FakeRealtimeChannel extends Fake implements RealtimeChannel {
+  void Function(RealtimeSubscribeStatus status, Object? error)?
+      subscribeCallback;
+  bool removed = false;
+
+  @override
+  RealtimeChannel onPostgresChanges({
+    required PostgresChangeEvent event,
+    String? schema,
+    String? table,
+    PostgresChangeFilter? filter,
+    List<PostgresChangeFilter>? filters,
+    List<String>? select,
+    required void Function(PostgresChangePayload payload) callback,
+  }) {
+    return this;
+  }
+
+  @override
+  RealtimeChannel subscribe([
+    void Function(RealtimeSubscribeStatus status, Object? error)? callback,
+    Duration? timeout,
+  ]) {
+    subscribeCallback = callback;
+    return this;
+  }
+
+  void emitStatus(RealtimeSubscribeStatus status, [Object? error]) {
+    subscribeCallback?.call(status, error);
+  }
+}
+
+class _FakeSupabaseClient extends Fake implements SupabaseClient {
+  _FakeSupabaseClient({
+    required this.tables,
+    required this.realtimeChannel,
+  });
+
+  final Map<String, SupabaseQueryBuilder> tables;
+  final _FakeRealtimeChannel realtimeChannel;
+
+  @override
+  SupabaseQueryBuilder from(String table) => tables[table]!;
+
+  @override
+  RealtimeChannel channel(
+    String name, {
+    RealtimeChannelConfig opts = const RealtimeChannelConfig(),
+  }) {
+    return realtimeChannel;
+  }
+
+  @override
+  Future<String> removeChannel(RealtimeChannel channel) async {
+    if (identical(channel, realtimeChannel)) {
+      realtimeChannel.removed = true;
+    }
+    return 'ok';
+  }
+}
 
 void main() {
   const groupId = 'group-1111';
@@ -431,6 +607,306 @@ void main() {
         );
 
         verifyNever(() => dataSource.insertActivityLog(any()));
+      },
+    );
+
+    test(
+      'createSpecialTrip and upsertStandardTrip normalize empty createdBy and actorMemberId to null',
+      () async {
+        when(() => dataSource.isMonthClosed(groupId, '2026-12'))
+            .thenAnswer((_) async => false);
+        when(
+          () => dataSource.insertSpecialTrip(
+            trip: any(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: any(named: 'actorMemberId'),
+          ),
+        ).thenAnswer((invocation) async {
+          final incomingTrip = invocation.namedArguments[#trip] as Trip;
+          return incomingTrip.copyWith(id: 'trip-special-empty-actor');
+        });
+        when(
+          () => dataSource.upsertStandardTrip(
+            trip: any(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: any(named: 'actorMemberId'),
+            activitySummary: any(named: 'activitySummary'),
+          ),
+        ).thenAnswer((invocation) async {
+          final incomingTrip = invocation.namedArguments[#trip] as Trip;
+          return incomingTrip.copyWith(id: 'trip-std-empty-actor');
+        });
+        when(() => dataSource.insertActivityLog(any()))
+            .thenAnswer((_) async {});
+
+        await repository.createSpecialTrip(
+          trip: sampleSpecialTrip.copyWith(createdBy: ''),
+          participants: sampleParticipants.take(2).toList(),
+          actorMemberId: '',
+          actorName: '',
+        );
+
+        final specialTripCaptured = verify(
+          () => dataSource.insertSpecialTrip(
+            trip: captureAny(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: '',
+          ),
+        ).captured.single as Trip;
+        expect(specialTripCaptured.createdBy, isNull);
+        expect(specialTripCaptured.updatedBy, isNull);
+
+        final specialLog = verify(
+          () => dataSource.insertActivityLog(captureAny()),
+        ).captured.single as ActivityLogEntry;
+        expect(specialLog.actorMemberId, isNull);
+
+        await repository.upsertStandardTrip(
+          trip: sampleStandardTrip.copyWith(createdBy: '   '),
+          participants: sampleParticipants,
+          actorMemberId: '   ',
+          actorName: 'Carlos',
+        );
+
+        final standardTripCaptured = verify(
+          () => dataSource.upsertStandardTrip(
+            trip: captureAny(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: '',
+            activitySummary: any(named: 'activitySummary'),
+          ),
+        ).captured.single as Trip;
+        expect(standardTripCaptured.createdBy, isNull);
+        expect(standardTripCaptured.updatedBy, isNull);
+      },
+    );
+
+    test(
+      'createSpecialTrip, updateTrip, and deleteTrip succeed even when insertActivityLog throws',
+      () async {
+        when(() => dataSource.isMonthClosed(groupId, '2026-12'))
+            .thenAnswer((_) async => false);
+        when(
+          () => dataSource.insertSpecialTrip(
+            trip: any(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: any(named: 'actorMemberId'),
+          ),
+        ).thenAnswer((invocation) async {
+          final incomingTrip = invocation.namedArguments[#trip] as Trip;
+          return incomingTrip.copyWith(id: 'trip-special-committed');
+        });
+        when(
+          () => dataSource.updateTrip(
+            trip: any(named: 'trip'),
+            participants: any(named: 'participants'),
+            actorMemberId: any(named: 'actorMemberId'),
+          ),
+        ).thenAnswer((invocation) async => invocation.namedArguments[#trip] as Trip);
+        when(() => dataSource.deleteTrip('trip-del-committed'))
+            .thenAnswer((_) async {});
+        when(() => dataSource.insertActivityLog(any())).thenThrow(
+          const PostgrestException(message: 'activity_logs insert failed'),
+        );
+
+        final savedSpecial = await repository.createSpecialTrip(
+          trip: sampleSpecialTrip,
+          participants: sampleParticipants.take(2).toList(),
+          actorMemberId: driverId,
+          actorName: 'Carlos',
+        );
+        expect(savedSpecial.id, 'trip-special-committed');
+
+        final savedUpdated = await repository.updateTrip(
+          trip: sampleStandardTrip.copyWith(id: 'trip-upd-committed'),
+          participants: sampleParticipants,
+          actorMemberId: driverId,
+          actorName: 'Carlos',
+        );
+        expect(savedUpdated.id, 'trip-upd-committed');
+
+        await expectLater(
+          repository.deleteTrip(
+            groupId: groupId,
+            tripId: 'trip-del-committed',
+            yearMonth: '2026-12',
+            actorMemberId: driverId,
+            actorName: 'Carlos',
+            tripSummary: 'viaje del 11/12',
+          ),
+          completes,
+        );
+
+        verify(() => dataSource.insertActivityLog(any())).called(3);
+      },
+    );
+  });
+
+  group('SupabaseTripDataSource', () {
+    Map<String, dynamic> buildTripRow({String id = 'trip-rt-1'}) => {
+          'id': id,
+          'group_id': groupId,
+          'trip_date': '2026-12-11',
+          'is_special': false,
+          'mode': 'round_trip',
+          'distance_km': 24.0,
+          'fuel_price_per_l': 1.5,
+          'fuel_source_label': 'Plenoil Torrejón',
+          'total_cost': 2.34,
+          'notes': null,
+          'created_by': null,
+          'updated_by': null,
+          'trip_participants': const <Map<String, dynamic>>[],
+        };
+
+    test(
+      'insertSpecialTrip normalizes empty createdBy and actorMemberId to null before Postgres insert',
+      () async {
+        Map<String, dynamic>? insertedTripPayload;
+        final channel = _FakeRealtimeChannel();
+        final client = _FakeSupabaseClient(
+          realtimeChannel: channel,
+          tables: {
+            'trips': _FakeSupabaseQueryBuilder(
+              onInsert: (values) async {
+                insertedTripPayload = Map<String, dynamic>.from(values as Map);
+                return {
+                  ...insertedTripPayload!,
+                  'id': 'trip-special-db-1',
+                };
+              },
+            ),
+            'trip_participants': _FakeSupabaseQueryBuilder(
+              onInsert: (values) async {
+                final rows = values as List<dynamic>;
+                return rows
+                    .map(
+                      (row) => {
+                        ...Map<String, dynamic>.from(row as Map),
+                        'id': 'tp-db-1',
+                      },
+                    )
+                    .toList();
+              },
+            ),
+          },
+        );
+
+        final ds = SupabaseTripDataSource(client);
+        final saved = await ds.insertSpecialTrip(
+          trip: sampleSpecialTrip.copyWith(createdBy: ''),
+          participants: const [],
+          actorMemberId: '',
+        );
+
+        expect(saved.id, 'trip-special-db-1');
+        expect(insertedTripPayload, isNotNull);
+        expect(insertedTripPayload!.containsKey('created_by'), isTrue);
+        expect(insertedTripPayload!['created_by'], isNull);
+        expect(insertedTripPayload!.containsKey('updated_by'), isTrue);
+        expect(insertedTripPayload!['updated_by'], isNull);
+      },
+    );
+
+    test(
+      '_watchTrips recovers after initial fetch error when Realtime first subscribes',
+      () async {
+        var fetchAttempt = 0;
+        final channel = _FakeRealtimeChannel();
+        final client = _FakeSupabaseClient(
+          realtimeChannel: channel,
+          tables: {
+            'trips': _FakeSupabaseQueryBuilder(
+              onSelectTrips: () async {
+                fetchAttempt++;
+                if (fetchAttempt == 1) {
+                  throw const PostgrestException(message: 'offline at startup');
+                }
+                return [buildTripRow(id: 'trip-recovered-1')];
+              },
+            ),
+          },
+        );
+
+        final ds = SupabaseTripDataSource(client);
+        final events = <Object>[];
+        final dataCompleter = Completer<List<Trip>>();
+
+        final sub = ds.watchMonthTrips(groupId, '2026-12').listen(
+          (trips) {
+            events.add(trips);
+            if (!dataCompleter.isCompleted) {
+              dataCompleter.complete(trips);
+            }
+          },
+          onError: (Object err) {
+            events.add(err);
+          },
+        );
+        addTearDown(sub.cancel);
+
+        // Wait for initial fetch error to propagate.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(events, hasLength(1));
+        expect(events.first, isA<PostgrestException>());
+
+        // First Realtime subscribe must recover from lastLoadFailed!
+        channel.emitStatus(RealtimeSubscribeStatus.subscribed);
+
+        final recovered =
+            await dataCompleter.future.timeout(const Duration(seconds: 2));
+        expect(recovered.single.id, 'trip-recovered-1');
+        expect(fetchAttempt, 2);
+      },
+    );
+
+    test(
+      '_watchTrips recovers cleanly via fallback reload after channelError/timedOut without getting stuck',
+      () async {
+        var fetchAttempt = 0;
+        final channel = _FakeRealtimeChannel();
+        final client = _FakeSupabaseClient(
+          realtimeChannel: channel,
+          tables: {
+            'trips': _FakeSupabaseQueryBuilder(
+              onSelectTrips: () async {
+                fetchAttempt++;
+                if (fetchAttempt == 1) {
+                  throw const PostgrestException(message: 'initial failure');
+                }
+                return [buildTripRow(id: 'trip-recovered-2')];
+              },
+            ),
+          },
+        );
+
+        final ds = SupabaseTripDataSource(client);
+        final errors = <Object>[];
+        final dataCompleter = Completer<List<Trip>>();
+
+        final sub = ds.watchAllTrips(groupId).listen(
+          (trips) {
+            if (!dataCompleter.isCompleted) {
+              dataCompleter.complete(trips);
+            }
+          },
+          onError: errors.add,
+        );
+        addTearDown(sub.cancel);
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(errors, hasLength(1));
+
+        channel.emitStatus(RealtimeSubscribeStatus.channelError);
+        channel.emitStatus(RealtimeSubscribeStatus.timedOut);
+
+        final recovered =
+            await dataCompleter.future.timeout(const Duration(seconds: 2));
+        expect(recovered.single.id, 'trip-recovered-2');
+        expect(fetchAttempt, 2);
+
+        await sub.cancel();
+        expect(channel.removed, isTrue);
       },
     );
   });

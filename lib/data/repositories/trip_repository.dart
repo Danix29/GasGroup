@@ -5,6 +5,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../domain/models/settlement_models.dart';
 import '../../domain/models/trip_models.dart';
 
+String? _normalizeUuid(String? value) {
+  if (value == null) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
 /// Thrown when a trip mutation targets a month locked in `closed_months`.
 class MonthClosedException implements Exception {
   const MonthClosedException([
@@ -84,10 +90,14 @@ class SupabaseTripDataSource implements TripDataSource {
     late final StreamController<List<Trip>> controller;
     RealtimeChannel? channel;
     Timer? debounceTimer;
+    Timer? retryTimer;
     var isClosed = false;
     var isFetching = false;
     var refetchPending = false;
     var hasSubscribedOnce = false;
+    var hasEmittedData = false;
+    var lastLoadFailed = false;
+    var retryAttempts = 0;
     var knownTripIds = <String>{};
 
     Future<List<Trip>> fetchTrips() async {
@@ -116,9 +126,15 @@ class SupabaseTripDataSource implements TripDataSource {
       try {
         final trips = await fetchTrips();
         if (isClosed) return;
+        lastLoadFailed = false;
+        hasEmittedData = true;
+        retryAttempts = 0;
+        retryTimer?.cancel();
+        retryTimer = null;
         knownTripIds = trips.map((t) => t.id).toSet();
         controller.add(trips);
       } catch (error, stackTrace) {
+        lastLoadFailed = true;
         if (!isClosed) {
           controller.addError(error, stackTrace);
         }
@@ -135,6 +151,24 @@ class SupabaseTripDataSource implements TripDataSource {
       if (isClosed) return;
       debounceTimer?.cancel();
       debounceTimer = Timer(const Duration(milliseconds: 50), () {
+        if (isClosed) return;
+        if (isFetching) {
+          refetchPending = true;
+        } else {
+          unawaited(load());
+        }
+      });
+    }
+
+    void scheduleRecoveryReload() {
+      if (isClosed) return;
+      if (retryTimer?.isActive ?? false) return;
+      final delay = retryAttempts == 0
+          ? const Duration(milliseconds: 250)
+          : Duration(seconds: 1 << (retryAttempts - 1).clamp(0, 4));
+      retryAttempts++;
+      retryTimer = Timer(delay, () {
+        retryTimer = null;
         if (isClosed) return;
         if (isFetching) {
           refetchPending = true;
@@ -176,17 +210,36 @@ class SupabaseTripDataSource implements TripDataSource {
             },
           )
           ..subscribe((status, [error]) {
-            if (status == RealtimeSubscribeStatus.subscribed) {
-              if (hasSubscribedOnce) {
-                scheduleReload();
-              }
-              hasSubscribedOnce = true;
+            if (isClosed) return;
+            switch (status) {
+              case RealtimeSubscribeStatus.subscribed:
+                retryTimer?.cancel();
+                retryTimer = null;
+                retryAttempts = 0;
+                if (hasSubscribedOnce || lastLoadFailed || !hasEmittedData) {
+                  scheduleReload();
+                }
+                hasSubscribedOnce = true;
+              case RealtimeSubscribeStatus.channelError:
+              case RealtimeSubscribeStatus.timedOut:
+                if (!hasEmittedData &&
+                    !lastLoadFailed &&
+                    !isFetching &&
+                    error != null) {
+                  controller.addError(error);
+                }
+                scheduleRecoveryReload();
+              case RealtimeSubscribeStatus.closed:
+                if (lastLoadFailed || !hasEmittedData) {
+                  scheduleRecoveryReload();
+                }
             }
           });
       },
       onCancel: () {
         isClosed = true;
         debounceTimer?.cancel();
+        retryTimer?.cancel();
         if (channel != null) {
           unawaited(_client.removeChannel(channel!));
         }
@@ -226,7 +279,7 @@ class SupabaseTripDataSource implements TripDataSource {
         'p_fuel_source_label': trip.fuelSourceLabel,
         'p_total_cost': trip.totalCost,
         'p_notes': trip.notes,
-        'p_actor_member_id': actorMemberId.isEmpty ? null : actorMemberId,
+        'p_actor_member_id': _normalizeUuid(actorMemberId),
         'p_participants':
             participants.map((p) => p.toRpcJson()).toList(growable: false),
         'p_activity_summary': activitySummary,
@@ -250,7 +303,8 @@ class SupabaseTripDataSource implements TripDataSource {
     required List<TripParticipant> participants,
     required String actorMemberId,
   }) async {
-    final actor = actorMemberId.isEmpty ? null : actorMemberId;
+    final actor = _normalizeUuid(actorMemberId);
+    final createdBy = _normalizeUuid(trip.createdBy) ?? actor;
     final row = await _client
         .from('trips')
         .insert({
@@ -263,7 +317,7 @@ class SupabaseTripDataSource implements TripDataSource {
           'fuel_source_label': trip.fuelSourceLabel,
           'total_cost': trip.totalCost,
           'notes': trip.notes,
-          'created_by': trip.createdBy ?? actor,
+          'created_by': createdBy,
           'updated_by': actor,
         })
         .select()
@@ -306,7 +360,7 @@ class SupabaseTripDataSource implements TripDataSource {
       );
     }
 
-    final actor = actorMemberId.isEmpty ? null : actorMemberId;
+    final actor = _normalizeUuid(actorMemberId);
     final row = await _client
         .from('trips')
         .update({
@@ -474,10 +528,11 @@ class SupabaseTripRepository implements TripRepository {
     final yearMonth = trip.yearMonth;
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
+    final normalizedActorId = _normalizeUuid(actorMemberId);
     final standardTrip = trip.copyWith(
       isSpecial: false,
-      createdBy: trip.createdBy ?? actorMemberId,
-      updatedBy: actorMemberId,
+      createdBy: _normalizeUuid(trip.createdBy) ?? normalizedActorId,
+      updatedBy: normalizedActorId,
       participants: participants,
     );
 
@@ -492,7 +547,7 @@ class SupabaseTripRepository implements TripRepository {
       return await _dataSource.upsertStandardTrip(
         trip: standardTrip,
         participants: participants,
-        actorMemberId: actorMemberId,
+        actorMemberId: normalizedActorId ?? '',
         activitySummary: summary,
       );
     } catch (error) {
@@ -513,10 +568,11 @@ class SupabaseTripRepository implements TripRepository {
     final yearMonth = trip.yearMonth;
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
+    final normalizedActorId = _normalizeUuid(actorMemberId);
     final specialTrip = trip.copyWith(
       isSpecial: true,
-      createdBy: trip.createdBy ?? actorMemberId,
-      updatedBy: actorMemberId,
+      createdBy: _normalizeUuid(trip.createdBy) ?? normalizedActorId,
+      updatedBy: normalizedActorId,
       participants: participants,
     );
 
@@ -525,7 +581,7 @@ class SupabaseTripRepository implements TripRepository {
       saved = await _dataSource.insertSpecialTrip(
         trip: specialTrip,
         participants: participants,
-        actorMemberId: actorMemberId,
+        actorMemberId: normalizedActorId ?? '',
       );
     } catch (error) {
       if (_isMonthClosedError(error)) {
@@ -534,11 +590,11 @@ class SupabaseTripRepository implements TripRepository {
       rethrow;
     }
 
-    await _dataSource.insertActivityLog(
+    await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: trip.groupId,
         tripId: saved.id.isEmpty ? null : saved.id,
-        actorMemberId: actorMemberId.isEmpty ? null : actorMemberId,
+        actorMemberId: normalizedActorId,
         action: 'special_trip_created',
         summary: _formatTripActivitySummary(
           actorName: actorName,
@@ -562,8 +618,10 @@ class SupabaseTripRepository implements TripRepository {
     final yearMonth = trip.yearMonth;
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
+    final normalizedActorId = _normalizeUuid(actorMemberId);
     final updatedTrip = trip.copyWith(
-      updatedBy: actorMemberId,
+      createdBy: _normalizeUuid(trip.createdBy),
+      updatedBy: normalizedActorId,
       participants: participants,
     );
 
@@ -572,7 +630,7 @@ class SupabaseTripRepository implements TripRepository {
       saved = await _dataSource.updateTrip(
         trip: updatedTrip,
         participants: participants,
-        actorMemberId: actorMemberId,
+        actorMemberId: normalizedActorId ?? '',
       );
     } catch (error) {
       if (_isMonthClosedError(error)) {
@@ -581,11 +639,11 @@ class SupabaseTripRepository implements TripRepository {
       rethrow;
     }
 
-    await _dataSource.insertActivityLog(
+    await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: trip.groupId,
         tripId: saved.id.isEmpty ? null : saved.id,
-        actorMemberId: actorMemberId.isEmpty ? null : actorMemberId,
+        actorMemberId: normalizedActorId,
         action: 'trip_updated',
         summary: _formatTripActivitySummary(
           actorName: actorName,
@@ -622,15 +680,24 @@ class SupabaseTripRepository implements TripRepository {
     final actor = actorName.trim().isEmpty ? 'Un miembro' : actorName.trim();
     final detail = tripSummary.trim().isEmpty ? 'un viaje' : tripSummary.trim();
 
-    await _dataSource.insertActivityLog(
+    await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: groupId,
         tripId: null,
-        actorMemberId: actorMemberId.isEmpty ? null : actorMemberId,
+        actorMemberId: _normalizeUuid(actorMemberId),
         action: 'trip_deleted',
         summary: '$actor eliminó $detail',
       ),
     );
+  }
+
+  Future<void> _recordActivityLogBestEffort(ActivityLogEntry entry) async {
+    try {
+      await _dataSource.insertActivityLog(entry);
+    } catch (_) {
+      // Activity logging is best-effort once the primary trip mutation commits;
+      // never surface a log error as a failed save or trigger duplicate retries.
+    }
   }
 
   @override
