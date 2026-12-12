@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/services/app_update_service.dart';
 import '../core/theme/local_prefs_store.dart';
 import '../core/theme/theme_models.dart';
 import '../core/utils/web_share_bridge.dart';
@@ -579,3 +580,46 @@ final monthlyBalanceReportProvider =
     ),
   );
 });
+
+/// Service that checks `version.json` and reloads cache-busted web bundles.
+final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {
+  return AppUpdateService(httpClient: ref.watch(httpClientProvider));
+});
+
+/// Reactive in-app update state checked on launch and manually from Ajustes.
+final appUpdateProvider =
+    NotifierProvider<AppUpdateNotifier, AppUpdateState>(
+  AppUpdateNotifier.new,
+);
+
+class AppUpdateNotifier extends Notifier<AppUpdateState> {
+  @override
+  AppUpdateState build() => const AppUpdateState();
+
+  Future<void> checkForUpdates({bool autoApply = false}) async {
+    if (state.status == AppUpdateStatus.checking ||
+        state.status == AppUpdateStatus.updating) {
+      return;
+    }
+    state = state.copyWith(status: AppUpdateStatus.checking);
+    final result = await ref.read(appUpdateServiceProvider).checkForUpdate(
+          currentVersion: state.currentVersion,
+          currentBuild: state.currentBuild,
+        );
+    if (!ref.mounted) return;
+    state = result;
+    if (autoApply && result.status == AppUpdateStatus.updateAvailable) {
+      await applyUpdateNow();
+    }
+  }
+
+  Future<bool> applyUpdateNow() async {
+    state = state.copyWith(status: AppUpdateStatus.updating);
+    final reloaded = await ref.read(appUpdateServiceProvider).applyUpdate();
+    if (!ref.mounted) return reloaded;
+    if (!reloaded) {
+      state = state.copyWith(status: AppUpdateStatus.updateAvailable);
+    }
+    return reloaded;
+  }
+}

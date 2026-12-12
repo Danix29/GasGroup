@@ -79,7 +79,7 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             useWideViewPort = true
             loadWithOverviewMode = true
             setSupportZoom(false)
@@ -195,7 +195,8 @@ class MainActivity : Activity() {
         root.addView(offlineOverlay)
         setContentView(root)
 
-        webView.loadUrl(LIVE_APP_URL)
+        webView.clearCache(true)
+        webView.loadUrl("$LIVE_APP_URL/?app=android&t=${System.currentTimeMillis()}")
     }
 
     @Deprecated("Deprecated in Java")
@@ -248,6 +249,16 @@ class MainActivity : Activity() {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun reloadLatest() {
+            runOnUiThread {
+                if (this@MainActivity::webView.isInitialized) {
+                    webView.clearCache(true)
+                    webView.loadUrl("$LIVE_APP_URL/?app=android&t=${System.currentTimeMillis()}")
                 }
             }
         }
