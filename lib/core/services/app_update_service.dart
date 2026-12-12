@@ -8,11 +8,11 @@ import 'app_update_platform.dart';
 
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.2.0',
+  defaultValue: '1.3.0',
 );
 const String kAppBuildNumber = String.fromEnvironment(
   'APP_BUILD_NUMBER',
-  defaultValue: '2',
+  defaultValue: '3',
 );
 
 String get kFormattedAppVersion => 'v$kAppVersion (Build $kAppBuildNumber)';

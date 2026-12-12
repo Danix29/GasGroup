@@ -5,6 +5,7 @@ import '../../app/providers.dart';
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/currency_format.dart';
 import '../../data/repositories/trip_repository.dart';
+import '../../domain/models/consumption_profile.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/trip_models.dart';
 import '../../domain/services/trip_cost_calculator.dart';
@@ -28,12 +29,15 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   bool _syncedHasMembers = false;
   bool _syncedHasTripsLoaded = false;
   Trip? _syncedExistingTrip;
+  List<Trip> _syncedSplitCarTrips = const <Trip>[];
 
   TripMode _mode = TripMode.roundTrip;
   bool _splitByLeg = false;
+  bool _isSplitCars = false;
   String? _tripDriverId;
   Set<String> _outboundSelectedIds = <String>{};
   Set<String> _returnSelectedIds = <String>{};
+  List<_CarDraft> _extraCarDrafts = <_CarDraft>[];
   double? _quickFuelPriceOverride;
   bool _useLivePriceOverride = false;
   bool _isSaving = false;
@@ -44,6 +48,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required bool hasMembersLoaded,
     required bool hasTripsLoaded,
     required Trip? existingStandardTrip,
+    required List<Trip> existingSplitCarTrips,
     required String regularDriverId,
   }) {
     final dateChanged = _syncedDate != selectedDate;
@@ -51,7 +56,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         (activeMembers.isNotEmpty ||
             (existingStandardTrip != null && hasMembersLoaded));
     final tripsArrived = !_syncedHasTripsLoaded && hasTripsLoaded;
-    final remoteTripChanged = existingStandardTrip != _syncedExistingTrip;
+    final remoteTripChanged = existingStandardTrip != _syncedExistingTrip ||
+        !_tripListsEqual(existingSplitCarTrips, _syncedSplitCarTrips);
 
     if (!dateChanged &&
         !membersArrived &&
@@ -65,6 +71,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         (existingStandardTrip != null && hasMembersLoaded);
     _syncedHasTripsLoaded = hasTripsLoaded;
     _syncedExistingTrip = existingStandardTrip;
+    _syncedSplitCarTrips = List<Trip>.unmodifiable(existingSplitCarTrips);
 
     if (dateChanged || remoteTripChanged) {
       _quickFuelPriceOverride = null;
@@ -72,18 +79,54 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     }
 
     final activeIds = activeMembers.map((m) => m.id).toSet();
+    final isSavedSplit = existingSplitCarTrips.isNotEmpty ||
+        (existingStandardTrip?.notes?.startsWith(Trip.splitCarNotesPrefix) ??
+            false);
+
     if (existingStandardTrip != null) {
       _applyExistingStandardTrip(
         existingStandardTrip,
         regularDriverId: regularDriverId,
       );
+      if (isSavedSplit && !existingStandardTrip.isNoTrip) {
+        _isSplitCars = true;
+        _splitByLeg = false;
+        _extraCarDrafts = existingSplitCarTrips.map((t) {
+          final dId = (t.driverMemberId != null &&
+                  t.driverMemberId!.trim().isNotEmpty)
+              ? t.driverMemberId!.trim()
+              : regularDriverId;
+          final mIds = t.participants.map((p) => p.memberId).toSet();
+          if (dId.isNotEmpty) mIds.add(dId);
+          return _CarDraft(
+            existingTripId: t.id,
+            driverId: dId,
+            mode: t.mode == TripMode.custom ? TripMode.roundTrip : t.mode,
+            memberIds: mIds,
+          );
+        }).toList();
+      } else {
+        _isSplitCars = false;
+        _extraCarDrafts = <_CarDraft>[];
+      }
     } else if (dateChanged || membersArrived || remoteTripChanged) {
+      _isSplitCars = false;
+      _extraCarDrafts = <_CarDraft>[];
       _tripDriverId = null;
       _mode = TripMode.roundTrip;
       _splitByLeg = false;
       _outboundSelectedIds = Set<String>.from(activeIds);
       _returnSelectedIds = Set<String>.from(activeIds);
     }
+  }
+
+  bool _tripListsEqual(List<Trip> a, List<Trip> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   void _applyExistingStandardTrip(
@@ -166,9 +209,20 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         if (memberId == effectiveDriverId) return;
         targetSet.remove(memberId);
       } else {
+        if (_isSplitCars &&
+            _extraCarDrafts.any((c) => c.driverId == memberId)) {
+          return;
+        }
         targetSet.add(memberId);
         if (effectiveDriverId.isNotEmpty) {
           targetSet.add(effectiveDriverId);
+        }
+        if (_isSplitCars) {
+          for (final extra in _extraCarDrafts) {
+            if (extra.driverId != memberId) {
+              extra.memberIds.remove(memberId);
+            }
+          }
         }
       }
       if (!_splitByLeg) {
@@ -202,8 +256,16 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required String memberId,
     required String regularDriverId,
   }) {
+    if (_isSplitCars && _extraCarDrafts.any((c) => c.driverId == memberId)) {
+      return;
+    }
     setState(() {
       _tripDriverId = memberId == regularDriverId ? null : memberId;
+      if (_isSplitCars) {
+        for (final extra in _extraCarDrafts) {
+          extra.memberIds.remove(memberId);
+        }
+      }
       if (_mode == TripMode.outbound) {
         _outboundSelectedIds.add(memberId);
         if (!_splitByLeg) {
@@ -217,6 +279,152 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       } else {
         _outboundSelectedIds.add(memberId);
         _returnSelectedIds.add(memberId);
+      }
+    });
+  }
+
+  void _toggleSplitCars({
+    required List<Member> selectableMembers,
+    required String regularDriverId,
+  }) {
+    if (_isSplitCars) {
+      setState(() {
+        _isSplitCars = false;
+        _extraCarDrafts = <_CarDraft>[];
+      });
+      return;
+    }
+
+    if (selectableMembers.length < 2) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Necesitas al menos 2 personas para ir en varios coches.'),
+        ),
+      );
+      return;
+    }
+
+    final car1DriverId =
+        (_tripDriverId != null && _tripDriverId!.isNotEmpty)
+            ? _tripDriverId!
+            : regularDriverId;
+    final car2Driver = selectableMembers.firstWhere(
+      (m) => m.id != car1DriverId,
+      orElse: () => selectableMembers.last,
+    );
+
+    setState(() {
+      _isSplitCars = true;
+      _splitByLeg = false;
+      if (car1DriverId.isNotEmpty) {
+        _outboundSelectedIds.add(car1DriverId);
+        _returnSelectedIds.add(car1DriverId);
+      }
+      _outboundSelectedIds.remove(car2Driver.id);
+      _returnSelectedIds.remove(car2Driver.id);
+      _extraCarDrafts = <_CarDraft>[
+        _CarDraft(
+          driverId: car2Driver.id,
+          mode: TripMode.roundTrip,
+          memberIds: <String>{car2Driver.id},
+        ),
+      ];
+    });
+  }
+
+  void _addExtraCar({
+    required List<Member> selectableMembers,
+    required String car1DriverId,
+  }) {
+    final usedDrivers = <String>{
+      if (car1DriverId.isNotEmpty) car1DriverId,
+      ..._extraCarDrafts.map((c) => c.driverId),
+    };
+    final candidate = selectableMembers
+        .cast<Member?>()
+        .firstWhere(
+          (m) => m != null && !usedDrivers.contains(m.id),
+          orElse: () => null,
+        );
+    if (candidate == null) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('No quedan más personas disponibles para conducir otro coche.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _outboundSelectedIds.remove(candidate.id);
+      _returnSelectedIds.remove(candidate.id);
+      for (final extra in _extraCarDrafts) {
+        extra.memberIds.remove(candidate.id);
+      }
+      _extraCarDrafts.add(
+        _CarDraft(
+          driverId: candidate.id,
+          mode: TripMode.roundTrip,
+          memberIds: <String>{candidate.id},
+        ),
+      );
+    });
+  }
+
+  void _removeExtraCar(int index) {
+    setState(() {
+      _extraCarDrafts.removeAt(index);
+      if (_extraCarDrafts.isEmpty) {
+        _isSplitCars = false;
+      }
+    });
+  }
+
+  void _selectExtraCarDriver({
+    required int index,
+    required String memberId,
+    required String car1DriverId,
+  }) {
+    if (memberId == car1DriverId) return;
+    for (var i = 0; i < _extraCarDrafts.length; i++) {
+      if (i != index && _extraCarDrafts[i].driverId == memberId) return;
+    }
+    setState(() {
+      _extraCarDrafts[index].driverId = memberId;
+      _extraCarDrafts[index].memberIds.add(memberId);
+      _outboundSelectedIds.remove(memberId);
+      _returnSelectedIds.remove(memberId);
+      for (var i = 0; i < _extraCarDrafts.length; i++) {
+        if (i != index) {
+          _extraCarDrafts[i].memberIds.remove(memberId);
+        }
+      }
+    });
+  }
+
+  void _toggleExtraCarMember({
+    required int index,
+    required String memberId,
+    required String car1DriverId,
+  }) {
+    final car = _extraCarDrafts[index];
+    if (car.memberIds.contains(memberId)) {
+      if (memberId == car.driverId) return;
+      setState(() => car.memberIds.remove(memberId));
+      return;
+    }
+    if (memberId == car1DriverId) return;
+    for (var i = 0; i < _extraCarDrafts.length; i++) {
+      if (i != index && _extraCarDrafts[i].driverId == memberId) return;
+    }
+    setState(() {
+      car.memberIds.add(memberId);
+      _outboundSelectedIds.remove(memberId);
+      _returnSelectedIds.remove(memberId);
+      for (var i = 0; i < _extraCarDrafts.length; i++) {
+        if (i != index) {
+          _extraCarDrafts[i].memberIds.remove(memberId);
+        }
       }
     });
   }
@@ -237,6 +445,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required List<Member> selectableMembers,
   }) {
     setState(() {
+      _isSplitCars = false;
+      _extraCarDrafts = <_CarDraft>[];
       _tripDriverId = null;
       if (isCurrentlyNoRiders) {
         final restored = selectableMembers
@@ -334,11 +544,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final monthTrips = tripsAsync.value ?? const <Trip>[];
 
     Trip? existingStandardTrip;
-    final specialTripsOnDate = <Trip>[];
+    final splitCarTripsOnDate = <Trip>[];
+    final regularSpecialTripsOnDate = <Trip>[];
     for (final trip in monthTrips) {
       if (normalizeCalendarDate(trip.tripDate) != selectedDate) continue;
-      if (trip.isSpecial) {
-        specialTripsOnDate.add(trip);
+      if (trip.isSplitCar) {
+        splitCarTripsOnDate.add(trip);
+      } else if (trip.isSpecial) {
+        regularSpecialTripsOnDate.add(trip);
       } else {
         existingStandardTrip ??= trip;
       }
@@ -357,17 +570,23 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       hasMembersLoaded: membersAsync.hasValue,
       hasTripsLoaded: tripsAsync.hasValue,
       existingStandardTrip: existingStandardTrip,
+      existingSplitCarTrips: splitCarTripsOnDate,
       regularDriverId: regularDriverId,
     );
 
-    final existingInvolvedIds = existingStandardTrip == null
-        ? const <String>{}
-        : {
-            ...existingStandardTrip.participants.map((p) => p.memberId),
-            if (existingStandardTrip.driverMemberId != null)
-              existingStandardTrip.driverMemberId!,
-          };
-    final selectableMembers = existingStandardTrip == null
+    final existingInvolvedIds = <String>{
+      if (existingStandardTrip != null) ...[
+        ...existingStandardTrip.participants.map((p) => p.memberId),
+        if (existingStandardTrip.driverMemberId != null)
+          existingStandardTrip.driverMemberId!,
+      ],
+      for (final st in splitCarTripsOnDate) ...[
+        ...st.participants.map((p) => p.memberId),
+        if (st.driverMemberId != null) st.driverMemberId!,
+      ],
+    };
+    final selectableMembers = existingStandardTrip == null &&
+            splitCarTripsOnDate.isEmpty
         ? activeMembers
         : members
             .where(
@@ -447,7 +666,32 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       ridersCount: ridersCount,
     );
 
-    final isNoTripSelected = calculation.isValid &&
+    final extraCarCalculations = <TripCalculationResult>[
+      for (final draft in _extraCarDrafts)
+        TripCostCalculator.calculate(
+          baseDistanceKm: group.baseDistanceKm,
+          consumptionLPer100Km: group.consumptionLPer100Km,
+          fuelPricePerL: effectiveFuelPrice,
+          mode: draft.mode,
+          outboundMemberIds: selectableMembers
+              .where((m) => draft.memberIds.contains(m.id))
+              .map((m) => m.id)
+              .toList(growable: false),
+          returnMemberIds: selectableMembers
+              .where((m) => draft.memberIds.contains(m.id))
+              .map((m) => m.id)
+              .toList(growable: false),
+          driverId: draft.driverId,
+          profile: consumptionProfile,
+          ridersCount: draft.memberIds.length,
+        ),
+    ];
+
+    final allCarsValid = calculation.isValid &&
+        (!_isSplitCars || extraCarCalculations.every((c) => c.isValid));
+
+    final isNoTripSelected = !_isSplitCars &&
+        calculation.isValid &&
         calculation.participantLegs.isEmpty &&
         calculation.totalCost == 0.0;
 
@@ -545,9 +789,11 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                 const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
-                                    existingStandardTrip != null
-                                        ? 'Viaje estándar (guardado)'
-                                        : 'Viaje estándar',
+                                    _isSplitCars
+                                        ? 'Coche 1 · Por separado'
+                                        : (existingStandardTrip != null
+                                            ? 'Viaje estándar (guardado)'
+                                            : 'Viaje estándar'),
                                     style:
                                         theme.textTheme.titleMedium?.copyWith(
                                       fontWeight: FontWeight.w800,
@@ -709,7 +955,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                   ),
                                 ),
                         ),
-                        if (_mode == TripMode.roundTrip) ...[
+                        if (_mode == TripMode.roundTrip && !_isSplitCars) ...[
                           const SizedBox(height: 10),
                           InkWell(
                             borderRadius: BorderRadius.circular(12),
@@ -750,29 +996,53 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                           ),
                         ],
                         const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: FilterChip(
-                            key: const ValueKey('no_riders_today_button'),
-                            selected: isNoTripSelected,
-                            showCheckmark: false,
-                            avatar: Icon(
-                              isNoTripSelected
-                                  ? Icons.check_circle_rounded
-                                  : Icons.event_busy_rounded,
-                              size: 17,
-                              color: isNoTripSelected
-                                  ? colorScheme.primary
-                                  : colorScheme.onSurfaceVariant,
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilterChip(
+                              key: const ValueKey('no_riders_today_button'),
+                              selected: isNoTripSelected,
+                              showCheckmark: false,
+                              avatar: Icon(
+                                isNoTripSelected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.event_busy_rounded,
+                                size: 17,
+                                color: isNoTripSelected
+                                    ? colorScheme.primary
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                              label: const Text('Hoy no fue nadie'),
+                              onSelected: isMonthClosed || _isSaving
+                                  ? null
+                                  : (_) => _toggleNoRidersToday(
+                                        isCurrentlyNoRiders: isNoTripSelected,
+                                        selectableMembers: selectableMembers,
+                                      ),
                             ),
-                            label: const Text('Hoy no fue nadie'),
-                            onSelected: isMonthClosed || _isSaving
-                                ? null
-                                : (_) => _toggleNoRidersToday(
-                                      isCurrentlyNoRiders: isNoTripSelected,
-                                      selectableMembers: selectableMembers,
-                                    ),
-                          ),
+                            FilterChip(
+                              key: const ValueKey('split_cars_button'),
+                              selected: _isSplitCars,
+                              showCheckmark: false,
+                              avatar: Icon(
+                                _isSplitCars
+                                    ? Icons.check_circle_rounded
+                                    : Icons.commute_rounded,
+                                size: 17,
+                                color: _isSplitCars
+                                    ? colorScheme.primary
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                              label: const Text('Vamos por separado'),
+                              onSelected: isMonthClosed || _isSaving
+                                  ? null
+                                  : (_) => _toggleSplitCars(
+                                        selectableMembers: selectableMembers,
+                                        regularDriverId: regularDriverId,
+                                      ),
+                            ),
+                          ],
                         ),
                       ],
                       const SizedBox(height: 12),
@@ -805,22 +1075,82 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                           ),
                         ),
                       ],
+                      if (_isSplitCars) ...[
+                        const SizedBox(height: 14),
+                        for (var i = 0; i < _extraCarDrafts.length; i++) ...[
+                          _ExtraCarCard(
+                            carNumber: i + 2,
+                            draft: _extraCarDrafts[i],
+                            calculation: extraCarCalculations[i],
+                            selectableMembers: selectableMembers,
+                            membersById: membersById,
+                            regularDriverId: regularDriverId,
+                            unavailableDriverIds: {
+                              if (effectiveTripDriverId.isNotEmpty)
+                                effectiveTripDriverId,
+                              for (var j = 0;
+                                  j < _extraCarDrafts.length;
+                                  j++)
+                                if (j != i) _extraCarDrafts[j].driverId,
+                            },
+                            enabled: !isMonthClosed && !_isSaving,
+                            effectiveFuelPrice: effectiveFuelPrice,
+                            effectiveFuelSourceLabel:
+                                effectiveFuelSourceLabel,
+                            consumptionProfile: consumptionProfile,
+                            onSelectDriver: (id) => _selectExtraCarDriver(
+                              index: i,
+                              memberId: id,
+                              car1DriverId: effectiveTripDriverId,
+                            ),
+                            onToggleMember: (id) => _toggleExtraCarMember(
+                              index: i,
+                              memberId: id,
+                              car1DriverId: effectiveTripDriverId,
+                            ),
+                            onChangeMode: (nextMode) {
+                              setState(() {
+                                _extraCarDrafts[i].mode = nextMode;
+                              });
+                            },
+                            onRemove: () => _removeExtraCar(i),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('add_extra_car_button'),
+                            onPressed: isMonthClosed || _isSaving
+                                ? null
+                                : () => _addExtraCar(
+                                      selectableMembers: selectableMembers,
+                                      car1DriverId: effectiveTripDriverId,
+                                    ),
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('Añadir otro coche'),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       SizedBox(
                         height: 50,
                         child: FilledButton.icon(
                           onPressed: (!isMonthClosed &&
-                                  calculation.isValid &&
+                                  allCarsValid &&
                                   !_isSaving &&
                                   selectableMembers.isNotEmpty)
                               ? () => _saveStandardTrip(
                                     group: group,
                                     selectedDate: selectedDate,
                                     calculation: calculation,
+                                    extraCarCalculations: extraCarCalculations,
                                     effectiveFuelPrice: effectiveFuelPrice,
                                     effectiveFuelSourceLabel:
                                         effectiveFuelSourceLabel,
                                     existingStandardTrip: existingStandardTrip,
+                                    existingSplitCarTrips: splitCarTripsOnDate,
+                                    regularDriverId: regularDriverId,
                                     activeMember: activeMember,
                                   )
                               : null,
@@ -838,13 +1168,17 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                       : Icons.check_rounded,
                                 ),
                           label: Text(
-                            isNoTripSelected
+                            _isSplitCars
                                 ? (existingStandardTrip != null
-                                    ? 'Actualizar: no fue nadie'
-                                    : 'Guardar: no fue nadie')
-                                : (existingStandardTrip != null
-                                    ? 'Actualizar viaje'
-                                    : 'Guardar viaje'),
+                                    ? 'Actualizar (${_extraCarDrafts.length + 1} coches)'
+                                    : 'Guardar (${_extraCarDrafts.length + 1} coches)')
+                                : isNoTripSelected
+                                    ? (existingStandardTrip != null
+                                        ? 'Actualizar: no fue nadie'
+                                        : 'Guardar: no fue nadie')
+                                    : (existingStandardTrip != null
+                                        ? 'Actualizar viaje'
+                                        : 'Guardar viaje'),
                           ),
                         ),
                       ),
@@ -855,7 +1189,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
               const SizedBox(height: 14),
               _SpecialTripsSection(
                 date: selectedDate,
-                specialTrips: specialTripsOnDate,
+                specialTrips: regularSpecialTripsOnDate,
                 isMonthClosed: isMonthClosed,
                 onAdd: () => showSpecialTripSheet(context, date: selectedDate),
                 onEdit: (trip) => showSpecialTripSheet(
@@ -890,12 +1224,16 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required GroupConfig group,
     required DateTime selectedDate,
     required TripCalculationResult calculation,
+    required List<TripCalculationResult> extraCarCalculations,
     required double effectiveFuelPrice,
     required String effectiveFuelSourceLabel,
     required Trip? existingStandardTrip,
+    required List<Trip> existingSplitCarTrips,
+    required String regularDriverId,
     required Member? activeMember,
   }) async {
     if (_isSaving || !calculation.isValid) return;
+    if (_isSplitCars && extraCarCalculations.any((c) => !c.isValid)) return;
 
     setState(() => _isSaving = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -913,7 +1251,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         .toList(growable: false);
 
     final isNoTrip =
-        participants.isEmpty && calculation.totalCost == 0.0;
+        !_isSplitCars && participants.isEmpty && calculation.totalCost == 0.0;
 
     final trip = Trip(
       id: existingStandardTrip?.id ?? '',
@@ -926,19 +1264,94 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       fuelSourceLabel: effectiveFuelSourceLabel,
       totalCost: isNoTrip ? 0.0 : calculation.totalCost,
       driverMemberId: isNoTrip ? null : _tripDriverId,
-      notes: isNoTrip ? 'Sin viaje' : null,
+      notes: isNoTrip
+          ? 'Sin viaje'
+          : (_isSplitCars ? '${Trip.splitCarNotesPrefix}1' : null),
       createdBy: existingStandardTrip?.createdBy ??
           (actorId.isEmpty ? null : actorId),
       updatedBy: actorId.isEmpty ? null : actorId,
     );
 
+    final repo = ref.read(tripRepositoryProvider);
     try {
-      await ref.read(tripRepositoryProvider).upsertStandardTrip(
-            trip: trip,
-            participants: participants,
+      await repo.upsertStandardTrip(
+        trip: trip,
+        participants: participants,
+        actorMemberId: actorId,
+        actorName: actorName,
+      );
+
+      final keptExtraIds = _isSplitCars
+          ? _extraCarDrafts
+              .map((d) => d.existingTripId)
+              .whereType<String>()
+              .toSet()
+          : const <String>{};
+
+      for (final oldSplit in existingSplitCarTrips) {
+        if (!keptExtraIds.contains(oldSplit.id)) {
+          await repo.deleteTrip(
+            groupId: group.id,
+            tripId: oldSplit.id,
+            yearMonth: oldSplit.yearMonth,
             actorMemberId: actorId,
             actorName: actorName,
+            tripSummary: oldSplit.notes ?? 'Coche extra',
           );
+        }
+      }
+
+      if (_isSplitCars) {
+        final existingById = {for (final t in existingSplitCarTrips) t.id: t};
+        for (var i = 0; i < _extraCarDrafts.length; i++) {
+          final draft = _extraCarDrafts[i];
+          final calc = extraCarCalculations[i];
+          final extraParticipants = calc.participantLegs
+              .map(
+                (e) => TripParticipant(
+                  memberId: e.memberId,
+                  leg: e.leg,
+                  shareAmount: e.shareAmount,
+                ),
+              )
+              .toList(growable: false);
+          final prior = draft.existingTripId != null
+              ? existingById[draft.existingTripId!]
+              : null;
+          final extraTrip = Trip(
+            id: draft.existingTripId ?? '',
+            groupId: group.id,
+            tripDate: selectedDate,
+            isSpecial: true,
+            mode: draft.mode,
+            distanceKm: calc.effectiveDistanceKm,
+            fuelPricePerL: effectiveFuelPrice,
+            fuelSourceLabel: effectiveFuelSourceLabel,
+            totalCost: calc.totalCost,
+            driverMemberId:
+                draft.driverId == regularDriverId ? null : draft.driverId,
+            notes: '${Trip.splitCarNotesPrefix}${i + 2}',
+            createdBy: prior?.createdBy ?? (actorId.isEmpty ? null : actorId),
+            updatedBy: actorId.isEmpty ? null : actorId,
+          );
+          if (prior != null) {
+            await repo.updateTrip(
+              trip: extraTrip,
+              participants: extraParticipants,
+              actorMemberId: actorId,
+              actorName: actorName,
+            );
+          } else {
+            await repo.createSpecialTrip(
+              trip: extraTrip,
+              participants: extraParticipants,
+              actorMemberId: actorId,
+              actorName: actorName,
+            );
+          }
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _isSaving = false;
@@ -948,11 +1361,13 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       messenger?.showSnackBar(
         SnackBar(
           content: Text(
-            isNoTrip
-                ? 'Día guardado: hoy no fue nadie'
-                : (existingStandardTrip != null
-                    ? 'Viaje actualizado correctamente'
-                    : 'Viaje guardado correctamente'),
+            _isSplitCars
+                ? 'Viaje por separado guardado (${_extraCarDrafts.length + 1} coches)'
+                : isNoTrip
+                    ? 'Día guardado: hoy no fue nadie'
+                    : (existingStandardTrip != null
+                        ? 'Viaje actualizado correctamente'
+                        : 'Viaje guardado correctamente'),
           ),
         ),
       );
@@ -1448,6 +1863,166 @@ class _SpecialTripsSection extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CarDraft {
+  _CarDraft({
+    this.existingTripId,
+    required this.driverId,
+    this.mode = TripMode.roundTrip,
+    required this.memberIds,
+  });
+
+  String? existingTripId;
+  String driverId;
+  TripMode mode;
+  Set<String> memberIds;
+}
+
+class _ExtraCarCard extends StatelessWidget {
+  const _ExtraCarCard({
+    required this.carNumber,
+    required this.draft,
+    required this.calculation,
+    required this.selectableMembers,
+    required this.membersById,
+    required this.regularDriverId,
+    required this.unavailableDriverIds,
+    required this.enabled,
+    required this.effectiveFuelPrice,
+    required this.effectiveFuelSourceLabel,
+    required this.consumptionProfile,
+    required this.onSelectDriver,
+    required this.onToggleMember,
+    required this.onChangeMode,
+    required this.onRemove,
+  });
+
+  final int carNumber;
+  final _CarDraft draft;
+  final TripCalculationResult calculation;
+  final List<Member> selectableMembers;
+  final Map<String, Member> membersById;
+  final String regularDriverId;
+  final Set<String> unavailableDriverIds;
+  final bool enabled;
+  final double effectiveFuelPrice;
+  final String effectiveFuelSourceLabel;
+  final ConsumptionProfile consumptionProfile;
+  final ValueChanged<String> onSelectDriver;
+  final ValueChanged<String> onToggleMember;
+  final ValueChanged<TripMode> onChangeMode;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+    final driverName = membersById[draft.driverId]?.name ?? 'Conductor';
+    final availableForDriver = selectableMembers
+        .where((m) =>
+            m.id == draft.driverId || !unavailableDriverIds.contains(m.id))
+        .toList(growable: false);
+
+    return Container(
+      key: ValueKey('extra_car_card_$carNumber'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: ext.subtleBorderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.directions_car_filled_rounded,
+                size: 18,
+                color: colorScheme.secondary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Coche $carNumber · Por separado',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: ValueKey('remove_extra_car_$carNumber'),
+                tooltip: 'Quitar coche $carNumber',
+                onPressed: enabled ? onRemove : null,
+                icon: const Icon(Icons.close_rounded, size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<TripMode>(
+            showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            segments: const [
+              ButtonSegment<TripMode>(
+                value: TripMode.roundTrip,
+                label: Text('Ida y vuelta', maxLines: 1),
+              ),
+              ButtonSegment<TripMode>(
+                value: TripMode.outbound,
+                label: Text('Solo ida', maxLines: 1),
+              ),
+              ButtonSegment<TripMode>(
+                value: TripMode.returnOnly,
+                label: Text('Solo vuelta', maxLines: 1),
+              ),
+            ],
+            selected: {draft.mode},
+            onSelectionChanged:
+                enabled ? (s) => onChangeMode(s.first) : null,
+          ),
+          const SizedBox(height: 10),
+          TripDriverSelector(
+            key: ValueKey('extra_car_driver_$carNumber'),
+            members: availableForDriver,
+            regularDriverId: regularDriverId,
+            selectedDriverId:
+                draft.driverId == regularDriverId ? null : draft.driverId,
+            enabled: enabled,
+            onSelectDriver: onSelectDriver,
+          ),
+          const SizedBox(height: 10),
+          MemberChipSelector(
+            members: selectableMembers
+                .where((m) =>
+                    m.id == draft.driverId ||
+                    !unavailableDriverIds.contains(m.id))
+                .toList(growable: false),
+            selectedIds: draft.memberIds,
+            lockedMemberId: draft.driverId,
+            enabled: enabled,
+            onToggle: onToggleMember,
+          ),
+          const SizedBox(height: 10),
+          TripCostPreviewBanner(
+            calculation: calculation,
+            membersById: membersById,
+            driverId: draft.driverId,
+            customDriverName: driverName,
+            consumptionProfile: consumptionProfile,
+            effectivePeopleCount: draft.memberIds.length,
+            showBreakdown: false,
+            subtitle:
+                '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',
+          ),
+        ],
       ),
     );
   }

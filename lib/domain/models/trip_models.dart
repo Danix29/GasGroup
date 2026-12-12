@@ -179,8 +179,14 @@ class Trip {
     return '$y-$m';
   }
 
+  static const String splitCarNotesPrefix = 'Por separado · Coche ';
+
   /// Whether this entry explicitly marks a day where nobody rode (`0,00 €`).
   bool get isNoTrip => !isSpecial && participants.isEmpty && totalCost == 0;
+
+  /// Whether this entry is an additional car logged via "Vamos por separado".
+  bool get isSplitCar =>
+      isSpecial && notes != null && notes!.startsWith(splitCarNotesPrefix);
 
   factory Trip.fromJson(Map<String, dynamic> json) {
     final rawDate = DateTime.parse(json['trip_date'] as String);

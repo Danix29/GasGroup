@@ -2231,6 +2231,79 @@ void main() {
         expect(tripRepo.createdSpecialTrips.single.totalCost, equals(1.0789));
       },
     );
+
+    testWidgets(
+      'Vamos por separado splits into 2+ cars with independent drivers, moves passengers cleanly, and saves all cars',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final splitBtn = find.byKey(const ValueKey('split_cars_button'));
+        await tester.ensureVisible(splitBtn);
+        await tester.tap(splitBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Coche 1 · Por separado'), findsOneWidget);
+        expect(find.byKey(const ValueKey('extra_car_card_2')), findsOneWidget);
+        expect(find.text('Coche 2 · Por separado'), findsOneWidget);
+        expect(find.text('Guardar (2 coches)'), findsOneWidget);
+
+        // Move Leo into Coche 2 (Ana is Coche 2 driver by default).
+        final car2Card = find.byKey(const ValueKey('extra_car_card_2'));
+        final car2Chips = find.descendant(
+          of: car2Card,
+          matching: find.byType(MemberChipSelector),
+        );
+        final leoInCar2 = find.descendant(
+          of: car2Chips,
+          matching: find.text('Leo'),
+        );
+        await tester.ensureVisible(leoInCar2);
+        await tester.tap(leoInCar2);
+        await tester.pumpAndSettle();
+
+        final saveBtn = find.text('Guardar (2 coches)');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        expect(tripRepo.createdSpecialTrips, hasLength(1));
+
+        final car1 = tripRepo.upsertedStandardTrips.single;
+        final car2 = tripRepo.createdSpecialTrips.single;
+
+        expect(car1.notes, 'Por separado · Coche 1');
+        expect(car1.driverMemberId, isNull); // Carlos (regular driver)
+        expect(
+          car1.participants.map((p) => p.memberId).toSet(),
+          equals({driverId, hugoId}),
+        );
+
+        expect(car2.isSplitCar, isTrue);
+        expect(car2.notes, 'Por separado · Coche 2');
+        expect(car2.driverMemberId, anaId);
+        expect(
+          car2.participants.map((p) => p.memberId).toSet(),
+          equals({anaId, leoId}),
+        );
+      },
+    );
   });
 }
 

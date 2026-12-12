@@ -239,7 +239,7 @@ class _DayDetailSheetState extends ConsumerState<DayDetailSheet> {
 
   void _editTrip(Trip trip) {
     if (_isBusy) return;
-    if (trip.isSpecial) {
+    if (trip.isSpecial && !trip.isSplitCar) {
       showSpecialTripSheet(
         context,
         date: trip.tripDate,
