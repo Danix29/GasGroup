@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/currency_format.dart';
+import '../../domain/models/group_models.dart';
 import '../../domain/models/settlement_models.dart';
 import 'today_shared_widgets.dart';
 
@@ -21,6 +22,14 @@ class MonthlyGlanceCard extends ConsumerWidget {
     final reportAsync = ref.watch(monthlyBalanceReportProvider(yearMonth));
     final viewRole = ref.watch(effectiveViewRoleProvider);
     final activeMember = ref.watch(activeMemberProvider);
+    final members = ref.watch(groupMembersProvider).value ?? const <Member>[];
+    String driverName = 'el conductor';
+    for (final m in members) {
+      if (m.isDriver) {
+        driverName = m.name;
+        break;
+      }
+    }
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -81,6 +90,7 @@ class MonthlyGlanceCard extends ConsumerWidget {
 
             return _PassengerGlanceContent(
               monthName: monthName,
+              driverName: driverName,
               report: report,
               balance: memberBalance,
               ext: ext,
@@ -164,6 +174,17 @@ class _DriverGlanceContent extends StatelessWidget {
             ),
           ],
         ),
+        if (report.totalOwedByRegularDriver > 0) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Debes a amigos: ${CurrencyFormat.euros(report.totalOwedByRegularDriver)}',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: ext.paidColor,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
         if (report.driverSavingsVsSolo > 0) ...[
           const SizedBox(height: 6),
           Text(
@@ -213,9 +234,13 @@ class _FriendBalanceChip extends StatelessWidget {
     final memberColor =
         parseMemberColor(balance.member.colorHex, colorScheme.primary);
 
+    final isNegative = balance.totalOwed < 0;
     final Color statusColor;
     final IconData statusIcon;
-    if (!balance.isPaid) {
+    if (isNegative && (!balance.isPaid || balance.paidAmount == 0.0)) {
+      statusColor = ext.paidColor;
+      statusIcon = Icons.arrow_upward_rounded;
+    } else if (!balance.isPaid) {
       statusColor = ext.pendingColor;
       statusIcon = Icons.schedule_rounded;
     } else if (balance.pendingDelta == 0.0) {
@@ -247,7 +272,9 @@ class _FriendBalanceChip extends StatelessWidget {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              '${balance.member.name}: ',
+              isNegative
+                  ? 'Debes a ${balance.member.name}: '
+                  : '${balance.member.name}: ',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelMedium?.copyWith(
@@ -256,7 +283,9 @@ class _FriendBalanceChip extends StatelessWidget {
             ),
           ),
           Text(
-            CurrencyFormat.euros(balance.totalOwed),
+            CurrencyFormat.euros(
+              isNegative ? balance.totalOwed.abs() : balance.totalOwed,
+            ),
             style: theme.textTheme.labelMedium?.copyWith(
               fontWeight: FontWeight.w700,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -273,6 +302,7 @@ class _FriendBalanceChip extends StatelessWidget {
 class _PassengerGlanceContent extends StatelessWidget {
   const _PassengerGlanceContent({
     required this.monthName,
+    required this.driverName,
     required this.report,
     required this.balance,
     required this.ext,
@@ -280,6 +310,7 @@ class _PassengerGlanceContent extends StatelessWidget {
   });
 
   final String monthName;
+  final String driverName;
   final MonthlyBalanceReport report;
   final MemberMonthlyBalance? balance;
   final GasGroupThemeExtension ext;
@@ -316,7 +347,18 @@ class _PassengerGlanceContent extends StatelessWidget {
               ),
             ],
           ),
-          if (report.driverSavingsVsSolo > 0) ...[
+          if (report.totalOwedByRegularDriver > 0) ...[
+          const SizedBox(height: 4),
+          Text(
+            'Debes a amigos: ${CurrencyFormat.euros(report.totalOwedByRegularDriver)}',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: ext.paidColor,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+        if (report.driverSavingsVsSolo > 0) ...[
             const SizedBox(height: 6),
             Text(
               'Ahorro conduciendo: ${CurrencyFormat.euros(report.driverSavingsVsSolo)}',
@@ -333,10 +375,14 @@ class _PassengerGlanceContent extends StatelessWidget {
     final b = balance!;
     final tripsLabel =
         b.tripCount == 1 ? '1 viaje' : '${b.tripCount} viajes';
+    final isNegative = b.totalOwed < 0;
 
     final String statusLabel;
     final Color statusColor;
-    if (!b.isPaid) {
+    if (isNegative && (!b.isPaid || b.paidAmount == 0.0)) {
+      statusLabel = 'A tu favor';
+      statusColor = ext.paidColor;
+    } else if (!b.isPaid) {
       statusLabel = 'Pendiente';
       statusColor = ext.pendingColor;
     } else if (b.pendingDelta == 0.0) {
@@ -376,9 +422,15 @@ class _PassengerGlanceContent extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                CurrencyFormat.euros(b.totalOwed),
-                style: theme.textTheme.headlineSmall?.copyWith(
+                isNegative
+                    ? '$driverName te debe ${CurrencyFormat.euros(b.totalOwed.abs())}'
+                    : CurrencyFormat.euros(b.totalOwed),
+                style: (isNegative
+                        ? theme.textTheme.titleMedium
+                        : theme.textTheme.headlineSmall)
+                    ?.copyWith(
                   fontWeight: FontWeight.w800,
+                  color: isNegative ? ext.paidColor : null,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),

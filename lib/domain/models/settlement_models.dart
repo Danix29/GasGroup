@@ -318,6 +318,68 @@ class MemberMonthlyBalance {
   }
 }
 
+/// Net directional debt between two non-regular members for a month.
+class MemberDebt {
+  const MemberDebt({
+    required this.debtor,
+    required this.creditor,
+    required this.amount,
+  });
+
+  final Member debtor;
+  final Member creditor;
+  final double amount;
+
+  factory MemberDebt.fromJson(Map<String, dynamic> json) {
+    return MemberDebt(
+      debtor: Member.fromJson(json['debtor'] as Map<String, dynamic>),
+      creditor: Member.fromJson(json['creditor'] as Map<String, dynamic>),
+      amount: _parseNum(json['amount']),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'debtor': debtor.toJson(),
+      'creditor': creditor.toJson(),
+      'amount': amount,
+    };
+  }
+
+  MemberDebt copyWith({
+    Member? debtor,
+    Member? creditor,
+    double? amount,
+  }) {
+    return MemberDebt(
+      debtor: debtor ?? this.debtor,
+      creditor: creditor ?? this.creditor,
+      amount: amount ?? this.amount,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is MemberDebt &&
+            other.debtor == debtor &&
+            other.creditor == creditor &&
+            other.amount == amount;
+  }
+
+  @override
+  int get hashCode => Object.hash(debtor, creditor, amount);
+
+  @override
+  String toString() =>
+      'MemberDebt(debtor: ${debtor.name}, creditor: ${creditor.name}, amount: $amount)';
+
+  static double _parseNum(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.parse(value.toString());
+  }
+}
+
 /// Aggregated monthly report returned by `MonthlyBalanceCalculator`.
 class MonthlyBalanceReport {
   const MonthlyBalanceReport({
@@ -328,8 +390,10 @@ class MonthlyBalanceReport {
     required this.totalTrips,
     required this.averageFuelPrice,
     required this.totalCollectibleFromFriends,
+    this.totalOwedByRegularDriver = 0.0,
     required this.paidFriendsCount,
     required this.activeFriendsCount,
+    this.otherDebts = const [],
   });
 
   final String yearMonth;
@@ -339,13 +403,18 @@ class MonthlyBalanceReport {
   final int totalTrips;
   final double averageFuelPrice;
   final double totalCollectibleFromFriends;
+  final double totalOwedByRegularDriver;
   final int paidFriendsCount;
 
   /// Number of friend entries included in this month's report (`memberBalances.length`).
   final int activeFriendsCount;
 
+  /// Net directional debts between pairs of non-regular members.
+  final List<MemberDebt> otherDebts;
+
   factory MonthlyBalanceReport.fromJson(Map<String, dynamic> json) {
     final balancesJson = json['member_balances'] as List<dynamic>? ?? const [];
+    final otherDebtsJson = json['other_debts'] as List<dynamic>? ?? const [];
     return MonthlyBalanceReport(
       yearMonth: json['year_month'] as String,
       memberBalances: balancesJson
@@ -359,8 +428,15 @@ class MonthlyBalanceReport {
       averageFuelPrice: _parseNum(json['average_fuel_price']),
       totalCollectibleFromFriends:
           _parseNum(json['total_collectible_from_friends']),
+      totalOwedByRegularDriver:
+          json['total_owed_by_regular_driver'] != null
+              ? _parseNum(json['total_owed_by_regular_driver'])
+              : 0.0,
       paidFriendsCount: (json['paid_friends_count'] as num).toInt(),
       activeFriendsCount: (json['active_friends_count'] as num).toInt(),
+      otherDebts: otherDebtsJson
+          .map((e) => MemberDebt.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
     );
   }
 
@@ -373,8 +449,10 @@ class MonthlyBalanceReport {
       'total_trips': totalTrips,
       'average_fuel_price': averageFuelPrice,
       'total_collectible_from_friends': totalCollectibleFromFriends,
+      'total_owed_by_regular_driver': totalOwedByRegularDriver,
       'paid_friends_count': paidFriendsCount,
       'active_friends_count': activeFriendsCount,
+      'other_debts': otherDebts.map((d) => d.toJson()).toList(),
     };
   }
 
@@ -386,8 +464,10 @@ class MonthlyBalanceReport {
     int? totalTrips,
     double? averageFuelPrice,
     double? totalCollectibleFromFriends,
+    double? totalOwedByRegularDriver,
     int? paidFriendsCount,
     int? activeFriendsCount,
+    List<MemberDebt>? otherDebts,
   }) {
     return MonthlyBalanceReport(
       yearMonth: yearMonth ?? this.yearMonth,
@@ -398,8 +478,11 @@ class MonthlyBalanceReport {
       averageFuelPrice: averageFuelPrice ?? this.averageFuelPrice,
       totalCollectibleFromFriends:
           totalCollectibleFromFriends ?? this.totalCollectibleFromFriends,
+      totalOwedByRegularDriver:
+          totalOwedByRegularDriver ?? this.totalOwedByRegularDriver,
       paidFriendsCount: paidFriendsCount ?? this.paidFriendsCount,
       activeFriendsCount: activeFriendsCount ?? this.activeFriendsCount,
+      otherDebts: otherDebts ?? this.otherDebts,
     );
   }
 
@@ -414,8 +497,10 @@ class MonthlyBalanceReport {
             other.totalTrips == totalTrips &&
             other.averageFuelPrice == averageFuelPrice &&
             other.totalCollectibleFromFriends == totalCollectibleFromFriends &&
+            other.totalOwedByRegularDriver == totalOwedByRegularDriver &&
             other.paidFriendsCount == paidFriendsCount &&
-            other.activeFriendsCount == activeFriendsCount;
+            other.activeFriendsCount == activeFriendsCount &&
+            _listEquals(other.otherDebts, otherDebts);
   }
 
   @override
@@ -427,8 +512,10 @@ class MonthlyBalanceReport {
         totalTrips,
         averageFuelPrice,
         totalCollectibleFromFriends,
+        totalOwedByRegularDriver,
         paidFriendsCount,
         activeFriendsCount,
+        Object.hashAll(otherDebts),
       );
 
   @override

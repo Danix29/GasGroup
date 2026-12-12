@@ -31,6 +31,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
   TripMode _mode = TripMode.roundTrip;
   bool _splitByLeg = false;
+  String? _tripDriverId;
   Set<String> _outboundSelectedIds = <String>{};
   Set<String> _returnSelectedIds = <String>{};
   double? _quickFuelPriceOverride;
@@ -43,6 +44,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required bool hasMembersLoaded,
     required bool hasTripsLoaded,
     required Trip? existingStandardTrip,
+    required String regularDriverId,
   }) {
     final dateChanged = _syncedDate != selectedDate;
     final membersArrived = !_syncedHasMembers &&
@@ -71,8 +73,12 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
 
     final activeIds = activeMembers.map((m) => m.id).toSet();
     if (existingStandardTrip != null) {
-      _applyExistingStandardTrip(existingStandardTrip);
+      _applyExistingStandardTrip(
+        existingStandardTrip,
+        regularDriverId: regularDriverId,
+      );
     } else if (dateChanged || membersArrived || remoteTripChanged) {
+      _tripDriverId = null;
       _mode = TripMode.roundTrip;
       _splitByLeg = false;
       _outboundSelectedIds = Set<String>.from(activeIds);
@@ -80,14 +86,26 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     }
   }
 
-  void _applyExistingStandardTrip(Trip trip) {
+  void _applyExistingStandardTrip(
+    Trip trip, {
+    required String regularDriverId,
+  }) {
     if (trip.isNoTrip) {
+      _tripDriverId = null;
       _mode = trip.mode == TripMode.custom ? TripMode.roundTrip : trip.mode;
       _splitByLeg = false;
       _outboundSelectedIds = <String>{};
       _returnSelectedIds = <String>{};
       return;
     }
+
+    final rawDriver = trip.driverMemberId?.trim();
+    _tripDriverId =
+        (rawDriver != null &&
+                rawDriver.isNotEmpty &&
+                rawDriver != regularDriverId)
+            ? rawDriver
+            : null;
 
     final outboundIds = <String>{};
     final returnIds = <String>{};
@@ -136,15 +154,22 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     return a.length == b.length && a.containsAll(b);
   }
 
-  void _toggleSingleSelection(String memberId) {
+  void _toggleSingleSelection(
+    String memberId, {
+    required String effectiveDriverId,
+  }) {
     setState(() {
       final targetSet = _mode == TripMode.returnOnly
           ? _returnSelectedIds
           : _outboundSelectedIds;
       if (targetSet.contains(memberId)) {
+        if (memberId == effectiveDriverId) return;
         targetSet.remove(memberId);
       } else {
         targetSet.add(memberId);
+        if (effectiveDriverId.isNotEmpty) {
+          targetSet.add(effectiveDriverId);
+        }
       }
       if (!_splitByLeg) {
         _outboundSelectedIds = Set<String>.from(targetSet);
@@ -156,14 +181,42 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
   void _toggleLegSelection({
     required bool isOutbound,
     required String memberId,
+    required String effectiveDriverId,
   }) {
     setState(() {
       final targetSet =
           isOutbound ? _outboundSelectedIds : _returnSelectedIds;
       if (targetSet.contains(memberId)) {
+        if (memberId == effectiveDriverId) return;
         targetSet.remove(memberId);
       } else {
         targetSet.add(memberId);
+        if (effectiveDriverId.isNotEmpty) {
+          targetSet.add(effectiveDriverId);
+        }
+      }
+    });
+  }
+
+  void _selectTripDriver({
+    required String memberId,
+    required String regularDriverId,
+  }) {
+    setState(() {
+      _tripDriverId = memberId == regularDriverId ? null : memberId;
+      if (_mode == TripMode.outbound) {
+        _outboundSelectedIds.add(memberId);
+        if (!_splitByLeg) {
+          _returnSelectedIds.add(memberId);
+        }
+      } else if (_mode == TripMode.returnOnly) {
+        _returnSelectedIds.add(memberId);
+        if (!_splitByLeg) {
+          _outboundSelectedIds.add(memberId);
+        }
+      } else {
+        _outboundSelectedIds.add(memberId);
+        _returnSelectedIds.add(memberId);
       }
     });
   }
@@ -184,6 +237,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     required List<Member> selectableMembers,
   }) {
     setState(() {
+      _tripDriverId = null;
       if (isCurrentlyNoRiders) {
         final restored = selectableMembers
             .where((m) => m.isActive)
@@ -290,22 +344,34 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       }
     }
 
+    final regularDriverId = members
+            .cast<Member?>()
+            .firstWhere((m) => m?.isDriver ?? false, orElse: () => null)
+            ?.id ??
+        '';
+    final membersById = {for (final m in members) m.id: m};
+
     _syncDraftIfNeeded(
       selectedDate: selectedDate,
       activeMembers: activeMembers,
       hasMembersLoaded: membersAsync.hasValue,
       hasTripsLoaded: tripsAsync.hasValue,
       existingStandardTrip: existingStandardTrip,
+      regularDriverId: regularDriverId,
     );
 
-    final existingParticipantIds = existingStandardTrip == null
+    final existingInvolvedIds = existingStandardTrip == null
         ? const <String>{}
-        : existingStandardTrip.participants.map((p) => p.memberId).toSet();
+        : {
+            ...existingStandardTrip.participants.map((p) => p.memberId),
+            if (existingStandardTrip.driverMemberId != null)
+              existingStandardTrip.driverMemberId!,
+          };
     final selectableMembers = existingStandardTrip == null
         ? activeMembers
         : members
             .where(
-              (m) => m.isActive || existingParticipantIds.contains(m.id),
+              (m) => m.isActive || existingInvolvedIds.contains(m.id),
             )
             .toList(growable: false);
     final selectableIds = selectableMembers.map((m) => m.id).toSet();
@@ -328,12 +394,14 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
         ? existingStandardTrip.fuelSourceLabel
         : liveQuote.sourceLabel;
 
-    final driverId = members
-            .cast<Member?>()
-            .firstWhere((m) => m?.isDriver ?? false, orElse: () => null)
-            ?.id ??
-        '';
-    final membersById = {for (final m in members) m.id: m};
+    final effectiveTripDriverId =
+        (_tripDriverId != null && _tripDriverId!.isNotEmpty)
+            ? _tripDriverId!
+            : regularDriverId;
+    final customDriverName = (effectiveTripDriverId.isNotEmpty &&
+            effectiveTripDriverId != regularDriverId)
+        ? membersById[effectiveTripDriverId]?.name
+        : null;
 
     final orderedOutboundIds = selectableMembers
         .where(
@@ -362,7 +430,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       mode: _mode,
       outboundMemberIds: orderedOutboundIds,
       returnMemberIds: effectiveReturnIds,
-      driverId: driverId,
+      driverId: effectiveTripDriverId,
       allowEmptyDay: true,
     );
 
@@ -549,6 +617,18 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                           ),
                         )
                       else ...[
+                        TripDriverSelector(
+                          key: const ValueKey('trip_driver_selector'),
+                          members: selectableMembers,
+                          regularDriverId: regularDriverId,
+                          selectedDriverId: _tripDriverId,
+                          enabled: !isMonthClosed && !_isSaving,
+                          onSelectDriver: (id) => _selectTripDriver(
+                            memberId: id,
+                            regularDriverId: regularDriverId,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
                         AnimatedSize(
                           duration: const Duration(milliseconds: 220),
                           curve: Curves.easeOutCubic,
@@ -565,10 +645,16 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                     MemberChipSelector(
                                       members: selectableMembers,
                                       selectedIds: _outboundSelectedIds,
+                                      lockedMemberId: isNoTripSelected ||
+                                              effectiveTripDriverId.isEmpty
+                                          ? null
+                                          : effectiveTripDriverId,
                                       enabled: !isMonthClosed && !_isSaving,
                                       onToggle: (id) => _toggleLegSelection(
                                         isOutbound: true,
                                         memberId: id,
+                                        effectiveDriverId:
+                                            effectiveTripDriverId,
                                       ),
                                     ),
                                     const SizedBox(height: 14),
@@ -580,10 +666,16 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                     MemberChipSelector(
                                       members: selectableMembers,
                                       selectedIds: _returnSelectedIds,
+                                      lockedMemberId: isNoTripSelected ||
+                                              effectiveTripDriverId.isEmpty
+                                          ? null
+                                          : effectiveTripDriverId,
                                       enabled: !isMonthClosed && !_isSaving,
                                       onToggle: (id) => _toggleLegSelection(
                                         isOutbound: false,
                                         memberId: id,
+                                        effectiveDriverId:
+                                            effectiveTripDriverId,
                                       ),
                                     ),
                                   ],
@@ -593,8 +685,15 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                                   selectedIds: _mode == TripMode.returnOnly
                                       ? _returnSelectedIds
                                       : _outboundSelectedIds,
+                                  lockedMemberId: isNoTripSelected ||
+                                          effectiveTripDriverId.isEmpty
+                                      ? null
+                                      : effectiveTripDriverId,
                                   enabled: !isMonthClosed && !_isSaving,
-                                  onToggle: _toggleSingleSelection,
+                                  onToggle: (id) => _toggleSingleSelection(
+                                    id,
+                                    effectiveDriverId: effectiveTripDriverId,
+                                  ),
                                 ),
                         ),
                         if (_mode == TripMode.roundTrip) ...[
@@ -667,7 +766,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                       TripCostPreviewBanner(
                         calculation: calculation,
                         membersById: membersById,
-                        driverId: driverId,
+                        driverId: effectiveTripDriverId,
+                        customDriverName:
+                            isNoTripSelected ? null : customDriverName,
                         subtitle: useFrozenTripPrice
                             ? 'Precio guardado: ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
                             : '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',
@@ -808,6 +909,7 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       fuelPricePerL: effectiveFuelPrice,
       fuelSourceLabel: effectiveFuelSourceLabel,
       totalCost: isNoTrip ? 0.0 : calculation.totalCost,
+      driverMemberId: isNoTrip ? null : _tripDriverId,
       notes: isNoTrip ? 'Sin viaje' : null,
       createdBy: existingStandardTrip?.createdBy ??
           (actorId.isEmpty ? null : actorId),

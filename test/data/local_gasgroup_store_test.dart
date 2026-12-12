@@ -785,5 +785,108 @@ void main() {
       expect(await store.groups.getGroupById('any'), isNull);
       expect(await store.trips.watchAllTrips('any').first, isEmpty);
     });
+
+    test('persists and restores driverMemberId on standard and special trips across restarts', () async {
+      final prefs = await createPrefs();
+      final store = LocalGasGroupStore(prefs);
+      addTearDown(store.dispose);
+
+      final group = await store.groups.createGroup(
+        groupId: 'g-driver',
+        name: 'Grupo Driver',
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelType: FuelType.gasolina95,
+        driverName: 'Carlos',
+        driverColorHex: '#2563EB',
+        driverAvatarIcon: 'directions_car',
+        initialFriends: const [
+          (name: 'Ana', colorHex: '#10B981', avatarIcon: 'face'),
+        ],
+      );
+      final members = await store.groups.watchMembers(group.id).first;
+      final carlos = members.firstWhere((m) => m.isDriver);
+      final ana = members.firstWhere((m) => !m.isDriver);
+
+      final stdSaved = await store.trips.upsertStandardTrip(
+        trip: Trip(
+          groupId: group.id,
+          tripDate: DateTime(2026, 12, 11),
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil',
+          totalCost: 2.34,
+          driverMemberId: ana.id,
+        ),
+        participants: [
+          TripParticipant(memberId: carlos.id, leg: TripLeg.both, shareAmount: 1.17),
+          TripParticipant(memberId: ana.id, leg: TripLeg.both, shareAmount: 1.17),
+        ],
+        actorMemberId: carlos.id,
+        actorName: 'Carlos',
+      );
+      expect(stdSaved.driverMemberId, ana.id);
+
+      final specialSaved = await store.trips.createSpecialTrip(
+        trip: Trip(
+          groupId: group.id,
+          tripDate: DateTime(2026, 12, 12),
+          mode: TripMode.custom,
+          distanceKm: 10.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Manual',
+          totalCost: 1.00,
+          driverMemberId: ana.id,
+          notes: 'Recado',
+        ),
+        participants: [
+          TripParticipant(memberId: ana.id, leg: TripLeg.both, shareAmount: 1.00),
+        ],
+        actorMemberId: ana.id,
+        actorName: 'Ana',
+      );
+      expect(specialSaved.driverMemberId, ana.id);
+
+      final logs = await store.trips.watchActivityLogs(group.id).first;
+      expect(logs.any((l) => l.summary.contains('conduce Ana')), isTrue);
+
+      final restarted = LocalGasGroupStore(prefs);
+      addTearDown(restarted.dispose);
+      final restoredTrips = await restarted.trips.watchAllTrips(group.id).first;
+      expect(restoredTrips, hasLength(2));
+      expect(
+        restoredTrips.firstWhere((t) => !t.isSpecial).driverMemberId,
+        ana.id,
+      );
+      expect(
+        restoredTrips.firstWhere((t) => t.isSpecial).driverMemberId,
+        ana.id,
+      );
+
+      // Updating back to regular driver sets driverMemberId to null.
+      final cleared = await restarted.trips.upsertStandardTrip(
+        trip: stdSaved.copyWith(driverMemberId: null),
+        participants: stdSaved.participants,
+        actorMemberId: carlos.id,
+        actorName: 'Carlos',
+      );
+      expect(cleared.driverMemberId, isNull);
+    });
+
+    test('hydrates legacy trips JSON missing driver_member_id key as null', () async {
+      final legacyJson =
+          '{"version":1,"groups":[],"members":[],"trips":[{"id":"t-legacy","group_id":"g1","trip_date":"2026-12-01","is_special":false,"mode":"round_trip","distance_km":24.0,"fuel_price_per_l":1.5,"fuel_source_label":"Plenoil","total_cost":2.34,"notes":null,"created_by":null,"updated_by":null,"trip_participants":[]}],"monthly_settlements":[],"closed_months":[],"activity_logs":[],"fuel_price_history":[]}';
+      final prefs = await createPrefs({
+        LocalGasGroupStore.storageKey: legacyJson,
+      });
+      final store = LocalGasGroupStore(prefs);
+      addTearDown(store.dispose);
+
+      final trips = await store.trips.watchAllTrips('g1').first;
+      expect(trips, hasLength(1));
+      expect(trips.single.id, 't-legacy');
+      expect(trips.single.driverMemberId, isNull);
+    });
   });
 }

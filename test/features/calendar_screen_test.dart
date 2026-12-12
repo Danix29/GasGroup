@@ -1188,5 +1188,51 @@ void main() {
         expect(find.widgetWithText(OutlinedButton, 'Eliminar'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'DayDetailSheet shows "Conduce <Name>" chip when driverMemberId is set and preserves it on duplicate',
+      (tester) async {
+        final customDriverTrip = standardTrip.copyWith(driverMemberId: anaId);
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [customDriverTrip],
+          initialLogs: sampleLogs,
+        );
+        addTearDown(tripRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildCalendarTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('calendar_day_2026-12-11')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Conduce Ana'), findsOneWidget);
+
+        final duplicateFinder = find.widgetWithText(OutlinedButton, 'Duplicar');
+        await tester.ensureVisible(duplicateFinder);
+        await tester.tap(duplicateFinder);
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(DatePickerDialog),
+            matching: find.text('18'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        expect(tripRepo.upsertedStandardTrips.single.driverMemberId, anaId);
+      },
+    );
   });
 }

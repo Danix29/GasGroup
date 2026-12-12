@@ -396,6 +396,7 @@ class _MemberProfileSheetState extends ConsumerState<MemberProfileSheet> {
                       WhatsappSummaryFormatter.format(
                         groupName: group.name,
                         report: report,
+                        driverName: activeMember.name,
                       ),
                     ),
                   );
@@ -559,98 +560,189 @@ class _PassengerBalanceSection extends StatelessWidget {
     final tripsLabel =
         tripCount == 1 ? '1 viaje este mes' : '$tripCount viajes este mes';
 
-    final personalSummary = [
+    final viewerOtherDebts = report.otherDebts
+        .where(
+          (d) =>
+              d.debtor.id == activeMember.id ||
+              d.creditor.id == activeMember.id,
+        )
+        .toList(growable: false);
+
+    final personalSummaryLines = <String>[
       '🚗 ${group.name} — ${CurrencyFormat.monthYearEs(report.yearMonth)}',
       '👤 ${activeMember.name}',
       '💶 ${status.headline}',
+      for (final debt in viewerOtherDebts)
+        debt.debtor.id == activeMember.id
+            ? '🤝 Debes ${CurrencyFormat.euros(debt.amount)} a ${debt.creditor.name}'
+            : '🤝 ${debt.debtor.name} te debe ${CurrencyFormat.euros(debt.amount)}',
       '📊 $tripsLabel · Ahorro por compartir: ${CurrencyFormat.euros(savingsVsSolo)}',
-    ].join('\n');
+    ];
+    final personalSummary = personalSummaryLines.join('\n');
 
-    return Container(
-      key: const ValueKey('profile_balance_card'),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: status.accentColor.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: status.accentColor.withValues(alpha: 0.36),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                status.icon,
-                color: status.accentColor,
-                size: 26,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  status.headline,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    color: status.accentColor,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          key: const ValueKey('profile_balance_card'),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: status.accentColor.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: status.accentColor.withValues(alpha: 0.36),
+            ),
           ),
-          if (driver != null) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                MemberAvatarBadge(
-                  colorHex: driver!.colorHex,
-                  avatarIcon: driver!.avatarIcon,
-                  radius: 13,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Conductor: ${driver!.name}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    status.icon,
+                    color: status.accentColor,
+                    size: 26,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      status.headline,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: status.accentColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
+                ],
+              ),
+              if (driver != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    MemberAvatarBadge(
+                      colorHex: driver!.colorHex,
+                      avatarIcon: driver!.avatarIcon,
+                      radius: 13,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Conductor habitual: ${driver!.name}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ],
-            ),
-          ],
-          const SizedBox(height: 12),
-          Divider(height: 1, color: ext.subtleBorderColor),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: _MetricBox(
-                  label: 'Viajes',
-                  value: '$tripCount',
-                  valueColor: colorScheme.onSurface,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _MetricBox(
-                  label: 'Ahorro por compartir',
-                  value: CurrencyFormat.euros(savingsVsSolo),
-                  valueColor: ext.savingsColor,
-                ),
+              const SizedBox(height: 12),
+              Divider(height: 1, color: ext.subtleBorderColor),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _MetricBox(
+                      label: 'Viajes',
+                      value: '$tripCount',
+                      valueColor: colorScheme.onSurface,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _MetricBox(
+                      label: 'Ahorro por compartir',
+                      value: CurrencyFormat.euros(savingsVsSolo),
+                      valueColor: ext.savingsColor,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
+        ),
+        if (viewerOtherDebts.isNotEmpty) ...[
           const SizedBox(height: 14),
-          FilledButton.icon(
-            key: const ValueKey('profile_copy_summary_button'),
-            onPressed: () => onCopySummary(personalSummary),
-            icon: const Icon(Icons.copy_rounded, size: 18),
-            label: const Text('Copiar resumen'),
+          Text(
+            'Con otros amigos',
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
           ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < viewerOtherDebts.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            _ViewerOtherDebtRow(
+              debt: viewerOtherDebts[i],
+              viewerId: activeMember.id,
+            ),
+          ],
+        ],
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          key: const ValueKey('profile_copy_summary_button'),
+          onPressed: () => onCopySummary(personalSummary),
+          icon: const Icon(Icons.copy_rounded, size: 18),
+          label: const Text('Copiar resumen'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ViewerOtherDebtRow extends StatelessWidget {
+  const _ViewerOtherDebtRow({
+    required this.debt,
+    required this.viewerId,
+  });
+
+  final MemberDebt debt;
+  final String viewerId;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ext = GasGroupThemeExtension.of(context);
+    final viewerOwes = debt.debtor.id == viewerId;
+    final peer = viewerOwes ? debt.creditor : debt.debtor;
+    final text = viewerOwes
+        ? 'Debes ${CurrencyFormat.euros(debt.amount)} a ${peer.name}'
+        : '${peer.name} te debe ${CurrencyFormat.euros(debt.amount)}';
+    final color = viewerOwes ? ext.pendingColor : ext.paidColor;
+    final icon = viewerOwes
+        ? Icons.arrow_upward_rounded
+        : Icons.arrow_downward_rounded;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: ext.surfaceCardColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ext.subtleBorderColor),
+      ),
+      child: Row(
+        children: [
+          MemberAvatarBadge(
+            colorHex: peer.colorHex,
+            avatarIcon: peer.avatarIcon,
+            radius: 15,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Icon(icon, size: 18, color: color),
         ],
       ),
     );
@@ -700,13 +792,31 @@ class _DriverBalanceSection extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(
-                      'Eres el conductor · Te deben ${CurrencyFormat.euros(report.totalCollectibleFromFriends)} en total',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: accentColor,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Eres el conductor · Te deben ${CurrencyFormat.euros(report.totalCollectibleFromFriends)} en total',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w800,
+                            color: accentColor,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        if (report.totalOwedByRegularDriver > 0) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Debes ${CurrencyFormat.euros(report.totalOwedByRegularDriver)} en total por sus viajes',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: ext.paidColor,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
                 ],
@@ -762,6 +872,51 @@ class _DriverBalanceSection extends StatelessWidget {
             if (i > 0) const SizedBox(height: 8),
             _DriverFriendStatusRow(balance: report.memberBalances[i]),
           ],
+        if (report.otherDebts.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Text(
+            'Entre amigos',
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: ext.subtleBorderColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < report.otherDebts.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${report.otherDebts[i].debtor.name} → ${report.otherDebts[i].creditor.name}',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        CurrencyFormat.euros(report.otherDebts[i].amount),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         FilledButton.icon(
           key: const ValueKey('profile_copy_summary_button'),
@@ -790,7 +945,13 @@ class _DriverFriendStatusRow extends StatelessWidget {
     final Color statusColor;
     final IconData statusIcon;
 
-    if (!balance.isPaid && balance.totalOwed > 0) {
+    if (balance.totalOwed < 0 &&
+        (!balance.isPaid || balance.paidAmount == 0.0)) {
+      statusText =
+          'Debes ${CurrencyFormat.euros(balance.totalOwed.abs())} a ${member.name}';
+      statusColor = ext.paidColor;
+      statusIcon = Icons.arrow_upward_rounded;
+    } else if (!balance.isPaid && balance.totalOwed > 0) {
       statusText =
           '${member.name} te debe ${CurrencyFormat.euros(balance.totalOwed)} · Pendiente';
       statusColor = ext.pendingColor;
@@ -1153,6 +1314,15 @@ Member? _findDriver(List<Member> members) {
   final isPaid = balance?.isPaid ?? false;
   final paidAmount = balance?.paidAmount ?? 0.0;
   final pendingDelta = balance?.pendingDelta ?? 0.0;
+
+  if (totalOwed < 0 && (!isPaid || paidAmount == 0.0)) {
+    return (
+      headline:
+          '$driverName te debe ${CurrencyFormat.euros(totalOwed.abs())} (compensado con tus viajes como conductor)',
+      accentColor: ext.paidColor,
+      icon: Icons.account_balance_wallet_rounded,
+    );
+  }
 
   if (pendingDelta > 0 && !isPaid) {
     return (

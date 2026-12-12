@@ -116,6 +116,49 @@ void main() {
       expect(text, isNot(contains('1 viajes')));
       expect(text, contains('1,500 €/L'));
       expect(text, contains('2,34 €'));
+      expect(text, isNot(contains('Entre amigos:')));
+    });
+
+    test('formats negative net balance and Entre amigos section when otherDebts are present', () {
+      final ana = makeFriend('m1', 'Ana');
+      final hugo = makeFriend('m2', 'Hugo');
+      final report = MonthlyBalanceReport(
+        yearMonth: '2026-12',
+        memberBalances: [
+          MemberMonthlyBalance(
+            member: ana,
+            totalOwedRaw: -2.50,
+            totalOwed: -2.50,
+            isPaid: false,
+            paidAmount: 0.0,
+            pendingDelta: -2.50,
+            tripCount: 3,
+            savingsVsSolo: 4.00,
+          ),
+        ],
+        driverSavingsVsSolo: 3.00,
+        totalCarSpend: 12.00,
+        totalTrips: 3,
+        averageFuelPrice: 1.500,
+        totalCollectibleFromFriends: 0.0,
+        totalOwedByRegularDriver: 2.50,
+        paidFriendsCount: 0,
+        activeFriendsCount: 1,
+        otherDebts: [
+          MemberDebt(debtor: hugo, creditor: ana, amount: 1.50),
+        ],
+      );
+
+      final text = WhatsappSummaryFormatter.format(
+        groupName: 'GasGroup UAH',
+        report: report,
+        driverName: 'Carlos',
+      );
+
+      expect(text, contains('Carlos debe a Ana 2,50 €'));
+      expect(text, isNot(contains('-2,50 €')));
+      expect(text, contains('Entre amigos:'));
+      expect(text, contains('Hugo → Ana: 1,50 €'));
     });
   });
 

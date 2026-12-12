@@ -56,6 +56,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
   final TextEditingController _fixedCostController = TextEditingController();
 
   _SpecialCostMode _costMode = _SpecialCostMode.byDistance;
+  String? _tripDriverId;
   Set<String> _selectedMemberIds = <String>{};
   bool _initialized = false;
   bool _isSaving = false;
@@ -73,6 +74,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
     required GroupConfig? group,
     required bool hasMembersLoaded,
     required List<Member> activeMembers,
+    required String regularDriverId,
   }) {
     if (_initialized) return;
     if (group == null || !hasMembersLoaded) return;
@@ -82,6 +84,12 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
     final existing = widget.existingTrip;
 
     if (existing != null) {
+      final rawDriver = existing.driverMemberId?.trim();
+      _tripDriverId = (rawDriver != null &&
+              rawDriver.isNotEmpty &&
+              rawDriver != regularDriverId)
+          ? rawDriver
+          : null;
       _notesController.text = existing.notes ?? '';
       _selectedMemberIds = existing.participants
           .map((p) => p.memberId)
@@ -108,6 +116,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
         _fixedCostController.text = existing.totalCost.toStringAsFixed(2);
       }
     } else {
+      _tripDriverId = null;
       _costMode = _SpecialCostMode.byDistance;
       _distanceController.text = group.baseDistanceKm.toStringAsFixed(1);
       _selectedMemberIds = Set<String>.from(activeIds);
@@ -126,10 +135,17 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
     final closedMonths =
         ref.watch(closedMonthsProvider).value ?? const <String>{};
 
+    final regularDriverId = members
+            .cast<Member?>()
+            .firstWhere((m) => m?.isDriver ?? false, orElse: () => null)
+            ?.id ??
+        '';
+
     _initializeFromContext(
       group: group,
       hasMembersLoaded: membersAsync.hasValue,
       activeMembers: activeMembers,
+      regularDriverId: regularDriverId,
     );
 
     final normalizedDate = normalizeCalendarDate(widget.date);
@@ -147,14 +163,18 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
       );
     }
 
-    final existingParticipantIds = widget.existingTrip == null
+    final existingInvolvedIds = widget.existingTrip == null
         ? const <String>{}
-        : widget.existingTrip!.participants.map((p) => p.memberId).toSet();
+        : {
+            ...widget.existingTrip!.participants.map((p) => p.memberId),
+            if (widget.existingTrip!.driverMemberId != null)
+              widget.existingTrip!.driverMemberId!,
+          };
     final selectableMembers = widget.existingTrip == null
         ? activeMembers
         : members
             .where(
-              (m) => m.isActive || existingParticipantIds.contains(m.id),
+              (m) => m.isActive || existingInvolvedIds.contains(m.id),
             )
             .toList(growable: false);
 
@@ -172,12 +192,15 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
             ? widget.existingTrip!.fuelSourceLabel
             : liveQuote.sourceLabel;
 
-    final driverId = members
-            .cast<Member?>()
-            .firstWhere((m) => m?.isDriver ?? false, orElse: () => null)
-            ?.id ??
-        '';
+    final effectiveTripDriverId =
+        (_tripDriverId != null && _tripDriverId!.isNotEmpty)
+            ? _tripDriverId!
+            : regularDriverId;
     final membersById = {for (final m in members) m.id: m};
+    final customDriverName = (effectiveTripDriverId.isNotEmpty &&
+            effectiveTripDriverId != regularDriverId)
+        ? membersById[effectiveTripDriverId]?.name
+        : null;
     final orderedSelectedIds = selectableMembers
         .where((m) => _selectedMemberIds.contains(m.id))
         .map((m) => m.id)
@@ -204,7 +227,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
           customDistanceKm: parsedDistance,
           outboundMemberIds: orderedSelectedIds,
           returnMemberIds: orderedSelectedIds,
-          driverId: driverId,
+          driverId: effectiveTripDriverId,
         );
       }
     } else {
@@ -228,7 +251,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
           customTotalCost: parsedFixed,
           outboundMemberIds: orderedSelectedIds,
           returnMemberIds: orderedSelectedIds,
-          driverId: driverId,
+          driverId: effectiveTripDriverId,
         );
       }
     }
@@ -366,6 +389,24 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
                 ),
               ),
             const SizedBox(height: 16),
+            if (selectableMembers.isNotEmpty) ...[
+              TripDriverSelector(
+                key: const ValueKey('special_trip_driver_selector'),
+                members: selectableMembers,
+                regularDriverId: regularDriverId,
+                selectedDriverId: _tripDriverId,
+                enabled: !isMonthClosed && !_isSaving,
+                onSelectDriver: (memberId) {
+                  setState(() {
+                    _errorMessage = null;
+                    _tripDriverId =
+                        memberId == regularDriverId ? null : memberId;
+                    _selectedMemberIds.add(memberId);
+                  });
+                },
+              ),
+              const SizedBox(height: 14),
+            ],
             Text(
               '¿Quién fue en este viaje?',
               style: theme.textTheme.titleSmall?.copyWith(
@@ -384,14 +425,21 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
               MemberChipSelector(
                 members: selectableMembers,
                 selectedIds: _selectedMemberIds,
+                lockedMemberId: effectiveTripDriverId.isEmpty
+                    ? null
+                    : effectiveTripDriverId,
                 enabled: !isMonthClosed && !_isSaving,
                 onToggle: (memberId) {
+                  if (memberId == effectiveTripDriverId) return;
                   setState(() {
                     _errorMessage = null;
                     if (_selectedMemberIds.contains(memberId)) {
                       _selectedMemberIds.remove(memberId);
                     } else {
                       _selectedMemberIds.add(memberId);
+                      if (effectiveTripDriverId.isNotEmpty) {
+                        _selectedMemberIds.add(effectiveTripDriverId);
+                      }
                     }
                   });
                 },
@@ -400,7 +448,8 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
             TripCostPreviewBanner(
               calculation: calculation,
               membersById: membersById,
-              driverId: driverId,
+              driverId: effectiveTripDriverId,
+              customDriverName: customDriverName,
               subtitle: _costMode == _SpecialCostMode.byDistance
                   ? '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
                   : 'Importe fijo personalizado',
@@ -505,6 +554,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
             fuelPricePerL: effectiveFuelPrice,
             fuelSourceLabel: effectiveFuelSourceLabel,
             totalCost: calculation.totalCost,
+            driverMemberId: _tripDriverId,
             notes: rawNotes.isEmpty ? null : rawNotes,
             createdBy: actorId.isEmpty ? null : actorId,
             updatedBy: actorId.isEmpty ? null : actorId,
@@ -523,6 +573,7 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
             fuelPricePerL: effectiveFuelPrice,
             fuelSourceLabel: effectiveFuelSourceLabel,
             totalCost: calculation.totalCost,
+            driverMemberId: _tripDriverId,
             notes: rawNotes.isEmpty ? null : rawNotes,
             updatedBy: actorId.isEmpty ? null : actorId,
           ),

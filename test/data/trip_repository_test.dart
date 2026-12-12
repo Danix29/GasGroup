@@ -807,7 +807,7 @@ void main() {
 
         final ds = SupabaseTripDataSource(client);
         final saved = await ds.insertSpecialTrip(
-          trip: sampleSpecialTrip.copyWith(createdBy: ''),
+          trip: sampleSpecialTrip.copyWith(createdBy: '', driverMemberId: ''),
           participants: const [],
           actorMemberId: '',
         );
@@ -818,6 +818,15 @@ void main() {
         expect(insertedTripPayload!['created_by'], isNull);
         expect(insertedTripPayload!.containsKey('updated_by'), isTrue);
         expect(insertedTripPayload!['updated_by'], isNull);
+        expect(insertedTripPayload!.containsKey('driver_member_id'), isTrue);
+        expect(insertedTripPayload!['driver_member_id'], isNull);
+
+        await ds.insertSpecialTrip(
+          trip: sampleSpecialTrip.copyWith(driverMemberId: anaId),
+          participants: const [],
+          actorMemberId: anaId,
+        );
+        expect(insertedTripPayload!['driver_member_id'], anaId);
       },
     );
 
@@ -966,6 +975,8 @@ void main() {
         expect(calledParams!['p_notes'], 'Actualizado atómico');
         expect(calledParams!['p_actor_member_id'], isNull);
         expect(calledParams!['p_activity_summary'], isNull);
+        expect(calledParams!.containsKey('p_driver_member_id'), isTrue);
+        expect(calledParams!['p_driver_member_id'], isNull);
         expect(calledParams!['p_participants'], [
           {'member_id': driverId, 'leg': 'both', 'share_amount': 0.78},
           {'member_id': anaId, 'leg': 'both', 'share_amount': 0.78},
@@ -973,6 +984,16 @@ void main() {
         expect(saved.id, 'trip-special-upd');
         expect(saved.participants, hasLength(2));
         expect(saved.participants.first.tripId, 'trip-special-upd');
+
+        await ds.updateTrip(
+          trip: sampleSpecialTrip.copyWith(
+            id: 'trip-special-upd',
+            driverMemberId: anaId,
+          ),
+          participants: sampleParticipants.take(2).toList(),
+          actorMemberId: anaId,
+        );
+        expect(calledParams!['p_driver_member_id'], anaId);
 
         await expectLater(
           () => ds.updateTrip(
@@ -986,7 +1007,49 @@ void main() {
     );
 
     test(
-      'formatTripActivitySummary formats "no fue nadie" log cleanly when participants are empty and cost is zero',
+      'upsertStandardTrip RPC forwards p_driver_member_id and normalizes empty/null to null',
+      () async {
+        String? calledFn;
+        Map<String, dynamic>? calledParams;
+        final channel = _FakeRealtimeChannel();
+        final client = _FakeSupabaseClient(
+          realtimeChannel: channel,
+          tables: const {},
+          onRpc: (fn, params) async {
+            calledFn = fn;
+            calledParams = params;
+            return {
+              ...buildTripRow(id: 'trip-std-rpc-1'),
+              'driver_member_id': params?['p_driver_member_id'],
+            };
+          },
+        );
+
+        final ds = SupabaseTripDataSource(client);
+        final savedCustom = await ds.upsertStandardTrip(
+          trip: sampleStandardTrip.copyWith(driverMemberId: anaId),
+          participants: sampleParticipants,
+          actorMemberId: anaId,
+          activitySummary: 'Ana guardó viaje',
+        );
+        expect(calledFn, 'upsert_standard_trip');
+        expect(calledParams!['p_driver_member_id'], anaId);
+        expect(savedCustom.driverMemberId, anaId);
+
+        final savedRegular = await ds.upsertStandardTrip(
+          trip: sampleStandardTrip.copyWith(driverMemberId: '  '),
+          participants: sampleParticipants,
+          actorMemberId: driverId,
+          activitySummary: 'Carlos guardó viaje',
+        );
+        expect(calledParams!.containsKey('p_driver_member_id'), isTrue);
+        expect(calledParams!['p_driver_member_id'], isNull);
+        expect(savedRegular.driverMemberId, isNull);
+      },
+    );
+
+    test(
+      'formatTripActivitySummary formats "no fue nadie" log cleanly and appends custom driver suffix when provided',
       () {
         final noTrip = Trip(
           id: 'trip-no-riders',
@@ -1009,6 +1072,30 @@ void main() {
           participants: const [],
         );
         expect(summary, 'Ana marcó que no fue nadie el 11/12');
+
+        final customDriverTrip = sampleStandardTrip.copyWith(
+          driverMemberId: anaId,
+        );
+        final withDriver = SupabaseTripRepository.formatTripActivitySummary(
+          actorName: 'Carlos',
+          verb: 'guardó viaje',
+          trip: customDriverTrip,
+          participants: sampleParticipants,
+          driverName: 'Ana',
+        );
+        expect(
+          withDriver,
+          'Carlos guardó viaje del 11/12 (Ida y vuelta · 3 personas) · conduce Ana',
+        );
+
+        final withoutDriverId = SupabaseTripRepository.formatTripActivitySummary(
+          actorName: 'Carlos',
+          verb: 'guardó viaje',
+          trip: sampleStandardTrip,
+          participants: sampleParticipants,
+          driverName: 'Ana',
+        );
+        expect(withoutDriverId, isNot(contains('conduce')));
       },
     );
   });

@@ -553,5 +553,114 @@ void main() {
         expect(find.text('Anita'), findsWidgets);
       },
     );
+
+    testWidgets(
+      'displays cross-driver negative balance wording, "Con otros amigos" section for passengers, and driver owed summary',
+      (tester) async {
+        // 1) Carlos drives Ana once: Ana owes Carlos 0.50
+        // 2) Ana drives Carlos + Hugo: Carlos owes Ana 3.00, Hugo owes Ana 3.00 -> Ana net vs Carlos = -2.50
+        // 3) Leo drives Ana once: Ana owes Leo 1.50
+        final crossTrips = [
+          Trip(
+            id: 'ct-1',
+            groupId: groupId,
+            tripDate: DateTime(2026, 12, 1),
+            mode: TripMode.roundTrip,
+            distanceKm: 24.0,
+            fuelPricePerL: 1.500,
+            fuelSourceLabel: 'Plenoil',
+            totalCost: 1.00,
+            participants: const [
+              TripParticipant(memberId: driverId, leg: TripLeg.both, shareAmount: 0.50),
+              TripParticipant(memberId: anaId, leg: TripLeg.both, shareAmount: 0.50),
+            ],
+          ),
+          Trip(
+            id: 'ct-2',
+            groupId: groupId,
+            tripDate: DateTime(2026, 12, 2),
+            mode: TripMode.roundTrip,
+            distanceKm: 24.0,
+            fuelPricePerL: 1.500,
+            fuelSourceLabel: 'Plenoil',
+            totalCost: 9.00,
+            driverMemberId: anaId,
+            participants: const [
+              TripParticipant(memberId: driverId, leg: TripLeg.both, shareAmount: 3.00),
+              TripParticipant(memberId: anaId, leg: TripLeg.both, shareAmount: 3.00),
+              TripParticipant(memberId: hugoId, leg: TripLeg.both, shareAmount: 3.00),
+            ],
+          ),
+          Trip(
+            id: 'ct-3',
+            groupId: groupId,
+            tripDate: DateTime(2026, 12, 3),
+            mode: TripMode.roundTrip,
+            distanceKm: 24.0,
+            fuelPricePerL: 1.500,
+            fuelSourceLabel: 'Plenoil',
+            totalCost: 3.00,
+            driverMemberId: leoId,
+            participants: const [
+              TripParticipant(memberId: leoId, leg: TripLeg.both, shareAmount: 1.50),
+              TripParticipant(memberId: anaId, leg: TripLeg.both, shareAmount: 1.50),
+            ],
+          ),
+        ];
+
+        final groupRepo = _FakeGroupRepository(
+          group: sampleGroup,
+          members: buildMembers(),
+        );
+        addTearDown(groupRepo.dispose);
+
+        // Passenger view for Ana: Carlos owes Ana 2,50 €, plus Con otros amigos (Hugo te debe 3,00 € & Debes 1,50 € a Leo)
+        await pumpProfileHarness(
+          tester,
+          groupRepo: groupRepo,
+          trips: crossTrips,
+          settlements: const [],
+          activeMemberId: anaId,
+        );
+
+        expect(
+          find.text(
+            'Carlos te debe 2,50 € (compensado con tus viajes como conductor)',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Abrir perfil'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Con otros amigos'), findsOneWidget);
+        expect(find.text('Hugo te debe 3,00 €'), findsOneWidget);
+        expect(find.text('Debes 1,50 € a Leo'), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(MemberProfileSheet))).pop();
+        await tester.pumpAndSettle();
+
+        // Regular driver view for Carlos: Debes 2,50 € a Ana, totalOwedByRegularDriver 2,50 €, Entre amigos
+        await pumpProfileHarness(
+          tester,
+          groupRepo: groupRepo,
+          trips: crossTrips,
+          settlements: const [],
+          activeMemberId: driverId,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('member_profile_card')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Debes 2,50 € en total por sus viajes'),
+          findsOneWidget,
+        );
+        expect(find.text('Debes 2,50 € a Ana'), findsOneWidget);
+        expect(find.text('Entre amigos'), findsOneWidget);
+        expect(find.text('Hugo → Ana'), findsOneWidget);
+        expect(find.text('Ana → Leo'), findsOneWidget);
+      },
+    );
   });
 }

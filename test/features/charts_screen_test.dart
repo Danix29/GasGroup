@@ -24,6 +24,7 @@ import 'package:gasgroup/features/charts/fuel_history_chart.dart';
 import 'package:gasgroup/features/charts/member_spend_chart.dart';
 import 'package:gasgroup/features/charts/monthly_trend_chart.dart';
 import 'package:gasgroup/features/charts/settlement_panel.dart';
+import 'package:gasgroup/features/today/monthly_glance_card.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1566,6 +1567,147 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'SettlementPanel renders negative balance without Switch, Entre amigos card, and MonthlyGlanceCard avoids negative euros',
+      (tester) async {
+        // Dec 01: Carlos drives Luis -> Luis owes Carlos 2.00
+        // Dec 02: Ana drives Carlos + Luis -> Carlos owes Ana 2.50, Luis owes Ana 2.50
+        final crossTrip1 = Trip(
+          id: 'cross-1',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 1),
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil',
+          totalCost: 4.00,
+          participants: const [
+            TripParticipant(memberId: driverId, leg: TripLeg.both, shareAmount: 2.00),
+            TripParticipant(memberId: luisId, leg: TripLeg.both, shareAmount: 2.00),
+          ],
+        );
+        final crossTrip2 = Trip(
+          id: 'cross-2',
+          groupId: groupId,
+          tripDate: DateTime(2026, 12, 2),
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil',
+          totalCost: 7.50,
+          driverMemberId: anaId,
+          participants: const [
+            TripParticipant(memberId: driverId, leg: TripLeg.both, shareAmount: 2.50),
+            TripParticipant(memberId: anaId, leg: TripLeg.both, shareAmount: 2.50),
+            TripParticipant(memberId: luisId, leg: TripLeg.both, shareAmount: 2.50),
+          ],
+        );
+
+        final tripRepo = _FakeTripRepository(
+          initialTrips: [crossTrip1, crossTrip2],
+        );
+        final settlementRepo = _FakeSettlementRepository();
+        addTearDown(settlementRepo.dispose);
+
+        await tester.pumpWidget(
+          await buildChartsTestApp(
+            group: baseGroup,
+            members: sampleMembers,
+            tripRepo: tripRepo,
+            settlementRepo: settlementRepo,
+            activeMemberId: driverId,
+            roleOverride: ActiveViewRole.driver,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Carlos debe 2,50 €'), findsOneWidget);
+        expect(find.text('A favor de Ana'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('settlement_paid_switch_$anaId')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('settlement_paid_switch_$luisId')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settlement_other_debts_card')),
+          findsOneWidget,
+        );
+        expect(find.text('Entre amigos'), findsOneWidget);
+        expect(find.text('Luis → Ana'), findsOneWidget);
+        expect(find.text('-2,50 €'), findsNothing);
+
+        // Verify MonthlyGlanceCard for both driver and Ana avoids printing "-2,50 €".
+        SharedPreferences.setMockInitialValues({
+          'gasgroup.active_group_id': groupId,
+          'gasgroup.active_member_id': anaId,
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final store = LocalPrefsStore(prefs);
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(
+                _FakeGroupRepository(group: baseGroup, members: sampleMembers),
+              ),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider.overrideWithValue(settlementRepo),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const Scaffold(
+                body: MonthlyGlanceCard(yearMonth: '2026-12'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Carlos te debe 2,50 €'), findsOneWidget);
+        expect(find.text('A tu favor'), findsOneWidget);
+        expect(find.text('-2,50 €'), findsNothing);
+
+        // Driver view of MonthlyGlanceCard
+        await store.setActiveMemberId(driverId);
+        await tester.pumpWidget(
+          ProviderScope(
+            key: UniqueKey(),
+            overrides: [
+              localPrefsStoreProvider.overrideWithValue(store),
+              groupRepositoryProvider.overrideWithValue(
+                _FakeGroupRepository(group: baseGroup, members: sampleMembers),
+              ),
+              tripRepositoryProvider.overrideWithValue(tripRepo),
+              settlementRepositoryProvider.overrideWithValue(settlementRepo),
+            ],
+            child: MaterialApp(
+              theme: ThemeEngine.buildTheme(
+                colorTheme: AppColorTheme.minimal,
+                displayMode: AppDisplayMode.light,
+                platformBrightness: Brightness.light,
+              ),
+              home: const Scaffold(
+                body: MonthlyGlanceCard(yearMonth: '2026-12'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Debes a amigos: 2,50 €'), findsOneWidget);
+        expect(find.text('Debes a Ana: '), findsOneWidget);
+        expect(find.text('-2,50 €'), findsNothing);
       },
     );
   });

@@ -38,6 +38,7 @@ void main() {
     required double totalCost,
     required double fuelPricePerL,
     required Map<String, double> shares,
+    String? driverMemberId,
   }) {
     return Trip(
       id: id,
@@ -48,6 +49,7 @@ void main() {
       fuelPricePerL: fuelPricePerL,
       fuelSourceLabel: 'Plenoil Torrejón',
       totalCost: totalCost,
+      driverMemberId: driverMemberId,
       participants: [
         for (final entry in shares.entries)
           TripParticipant(
@@ -377,6 +379,127 @@ void main() {
       expect(report.totalCarSpend, equals(2.34));
       expect(report.averageFuelPrice, equals(1.500));
     });
+
+    test('nets cross-driver debts at 4-decimal precision and computes otherDebts between non-regular members', () {
+      // A (driverId) drives 3 days with B (anaId), C (hugoId): 0.3350 each per day -> B owes A 1.0050, C owes A 1.0050
+      // B (anaId) drives 1 day with A, B, C: 0.5000 each -> A owes B 0.5000, C owes B 0.5000
+      // Net B vs A = 1.0050 - 0.5000 = 0.5050 -> rounds to 0.51
+      // Net C vs A = 1.0050 -> rounds to 1.01
+      // C vs B in otherDebts = 0.50
+      final trips = [
+        for (var day = 1; day <= 3; day++)
+          buildTrip(
+            id: 'ta-$day',
+            date: DateTime(2026, 12, day),
+            totalCost: 1.0050,
+            fuelPricePerL: 1.500,
+            shares: {driverId: 0.3350, anaId: 0.3350, hugoId: 0.3350},
+          ),
+        buildTrip(
+          id: 'tb-1',
+          date: DateTime(2026, 12, 4),
+          totalCost: 1.5000,
+          fuelPricePerL: 1.500,
+          driverMemberId: anaId,
+          shares: {driverId: 0.5000, anaId: 0.5000, hugoId: 0.5000},
+        ),
+      ];
+
+      final report = MonthlyBalanceCalculator.compute(
+        yearMonth: '2026-12',
+        allMembers: allMembers,
+        monthTrips: trips,
+        settlements: const [],
+        driverId: driverId,
+      );
+
+      final ana = report.memberBalances.firstWhere((b) => b.member.id == anaId);
+      final hugo = report.memberBalances.firstWhere((b) => b.member.id == hugoId);
+
+      expect(ana.totalOwedRaw, equals(0.5050));
+      expect(ana.totalOwed, equals(0.51));
+      expect(ana.pendingDelta, equals(0.51));
+      expect(ana.tripCount, equals(4));
+
+      expect(hugo.totalOwedRaw, equals(1.0050));
+      expect(hugo.totalOwed, equals(1.01));
+      expect(hugo.tripCount, equals(4));
+
+      expect(report.totalCollectibleFromFriends, equals(1.52));
+      expect(report.totalOwedByRegularDriver, equals(0.0));
+      expect(report.otherDebts, hasLength(1));
+      expect(report.otherDebts.single.debtor.id, equals(hugoId));
+      expect(report.otherDebts.single.creditor.id, equals(anaId));
+      expect(report.otherDebts.single.amount, equals(0.50));
+    });
+
+    test('computes negative net balance when non-regular drives more, totalOwedByRegularDriver, and bidirectional otherDebts netting', () {
+      // Carlos drives Ana once (Ana owes Carlos 0.5000)
+      // Ana drives Carlos 3 times (Carlos owes Ana 3.0000) -> Ana net = -2.50
+      // Ana drives Hugo once (Hugo owes Ana 1.0050)
+      // Hugo drives Ana once (Ana owes Hugo 0.5000) -> Hugo->Ana net = 0.5050 -> 0.51
+      // Leo drives Hugo once (0.0040) -> below 0.004 threshold -> excluded from otherDebts
+      final trips = [
+        buildTrip(
+          id: 't1',
+          date: DateTime(2026, 12, 1),
+          totalCost: 1.0000,
+          fuelPricePerL: 1.500,
+          shares: {driverId: 0.5000, anaId: 0.5000},
+        ),
+        buildTrip(
+          id: 't2',
+          date: DateTime(2026, 12, 2),
+          totalCost: 6.0000,
+          fuelPricePerL: 1.500,
+          driverMemberId: anaId,
+          shares: {driverId: 3.0000, anaId: 3.0000},
+        ),
+        buildTrip(
+          id: 't3',
+          date: DateTime(2026, 12, 3),
+          totalCost: 2.0100,
+          fuelPricePerL: 1.500,
+          driverMemberId: anaId,
+          shares: {anaId: 1.0050, hugoId: 1.0050},
+        ),
+        buildTrip(
+          id: 't4',
+          date: DateTime(2026, 12, 4),
+          totalCost: 1.0000,
+          fuelPricePerL: 1.500,
+          driverMemberId: hugoId,
+          shares: {anaId: 0.5000, hugoId: 0.5000},
+        ),
+        buildTrip(
+          id: 't5',
+          date: DateTime(2026, 12, 5),
+          totalCost: 0.0080,
+          fuelPricePerL: 1.500,
+          driverMemberId: leoId,
+          shares: {leoId: 0.0040, hugoId: 0.0040},
+        ),
+      ];
+
+      final report = MonthlyBalanceCalculator.compute(
+        yearMonth: '2026-12',
+        allMembers: allMembers,
+        monthTrips: trips,
+        settlements: const [],
+        driverId: driverId,
+      );
+
+      final ana = report.memberBalances.firstWhere((b) => b.member.id == anaId);
+      expect(ana.totalOwedRaw, equals(-2.5000));
+      expect(ana.totalOwed, equals(-2.50));
+      expect(ana.pendingDelta, equals(-2.50));
+      expect(report.totalCollectibleFromFriends, equals(0.0));
+      expect(report.totalOwedByRegularDriver, equals(2.50));
+      expect(report.otherDebts, hasLength(1));
+      expect(report.otherDebts.single.debtor.id, equals(hugoId));
+      expect(report.otherDebts.single.creditor.id, equals(anaId));
+      expect(report.otherDebts.single.amount, equals(0.51));
+    });
   });
 
   group('Group, Member, Settlement, and Activity models', () {
@@ -400,12 +523,22 @@ void main() {
         totalTrips: 3,
         averageFuelPrice: 1.5,
         totalCollectibleFromFriends: 0.0,
+        totalOwedByRegularDriver: 2.50,
         paidFriendsCount: 1,
         activeFriendsCount: 1,
+        otherDebts: [
+          MemberDebt(
+            debtor: buildMember(hugoId, 'Hugo'),
+            creditor: buildMember(anaId, 'Ana'),
+            amount: 1.50,
+          ),
+        ],
       );
 
       final decoded = MonthlyBalanceReport.fromJson(report.toJson());
       expect(decoded, equals(report));
+      expect(decoded.totalOwedByRegularDriver, equals(2.50));
+      expect(decoded.otherDebts.single.amount, equals(1.50));
       expect(decoded.copyWith(totalTrips: 4).totalTrips, equals(4));
     });
     test('GroupConfig defaults, JSON round-trip, and nullable copyWith', () {

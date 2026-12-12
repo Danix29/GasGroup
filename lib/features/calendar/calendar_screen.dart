@@ -110,6 +110,10 @@ class CalendarScreen extends ConsumerWidget {
       if (trip.isSpecial) {
         specialCount++;
       }
+      if (trip.driverMemberId != null &&
+          trip.driverMemberId!.trim().isNotEmpty) {
+        participantIdsInMonth.add(trip.driverMemberId!);
+      }
       for (final p in trip.participants) {
         participantIdsInMonth.add(p.memberId);
       }

@@ -283,6 +283,7 @@ class SupabaseTripDataSource implements TripDataSource {
         'p_participants':
             participants.map((p) => p.toRpcJson()).toList(growable: false),
         'p_activity_summary': activitySummary,
+        'p_driver_member_id': _normalizeUuid(trip.driverMemberId),
       },
     );
 
@@ -316,6 +317,7 @@ class SupabaseTripDataSource implements TripDataSource {
           'fuel_price_per_l': trip.fuelPricePerL,
           'fuel_source_label': trip.fuelSourceLabel,
           'total_cost': trip.totalCost,
+          'driver_member_id': _normalizeUuid(trip.driverMemberId),
           'notes': trip.notes,
           'created_by': createdBy,
           'updated_by': actor,
@@ -378,6 +380,7 @@ class SupabaseTripDataSource implements TripDataSource {
         'p_participants':
             participants.map((p) => p.toRpcJson()).toList(growable: false),
         'p_activity_summary': activitySummary,
+        'p_driver_member_id': _normalizeUuid(trip.driverMemberId),
       },
     );
 
@@ -519,8 +522,10 @@ class SupabaseTripRepository implements TripRepository {
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
     final normalizedActorId = _normalizeUuid(actorMemberId);
+    final normalizedDriverId = _normalizeUuid(trip.driverMemberId);
     final standardTrip = trip.copyWith(
       isSpecial: false,
+      driverMemberId: normalizedDriverId,
       createdBy: _normalizeUuid(trip.createdBy) ?? normalizedActorId,
       updatedBy: normalizedActorId,
       participants: participants,
@@ -531,6 +536,10 @@ class SupabaseTripRepository implements TripRepository {
       verb: 'guardó viaje',
       trip: standardTrip,
       participants: participants,
+      driverName: (normalizedDriverId != null &&
+              normalizedDriverId == normalizedActorId)
+          ? actorName
+          : null,
     );
 
     try {
@@ -559,8 +568,10 @@ class SupabaseTripRepository implements TripRepository {
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
     final normalizedActorId = _normalizeUuid(actorMemberId);
+    final normalizedDriverId = _normalizeUuid(trip.driverMemberId);
     final specialTrip = trip.copyWith(
       isSpecial: true,
+      driverMemberId: normalizedDriverId,
       createdBy: _normalizeUuid(trip.createdBy) ?? normalizedActorId,
       updatedBy: normalizedActorId,
       participants: participants,
@@ -580,6 +591,7 @@ class SupabaseTripRepository implements TripRepository {
       rethrow;
     }
 
+    final savedDriverId = _normalizeUuid(saved.driverMemberId);
     await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: trip.groupId,
@@ -591,6 +603,10 @@ class SupabaseTripRepository implements TripRepository {
           verb: 'añadió viaje especial',
           trip: saved,
           participants: participants,
+          driverName:
+              (savedDriverId != null && savedDriverId == normalizedActorId)
+                  ? actorName
+                  : null,
         ),
       ),
     );
@@ -609,7 +625,9 @@ class SupabaseTripRepository implements TripRepository {
     await _ensureMonthOpen(trip.groupId, yearMonth);
 
     final normalizedActorId = _normalizeUuid(actorMemberId);
+    final normalizedDriverId = _normalizeUuid(trip.driverMemberId);
     final updatedTrip = trip.copyWith(
+      driverMemberId: normalizedDriverId,
       createdBy: _normalizeUuid(trip.createdBy),
       updatedBy: normalizedActorId,
       participants: participants,
@@ -629,6 +647,7 @@ class SupabaseTripRepository implements TripRepository {
       rethrow;
     }
 
+    final savedDriverId = _normalizeUuid(saved.driverMemberId);
     await _recordActivityLogBestEffort(
       ActivityLogEntry(
         groupId: trip.groupId,
@@ -640,6 +659,10 @@ class SupabaseTripRepository implements TripRepository {
           verb: 'actualizó viaje',
           trip: saved,
           participants: participants,
+          driverName:
+              (savedDriverId != null && savedDriverId == normalizedActorId)
+                  ? actorName
+                  : null,
         ),
       ),
     );
@@ -720,6 +743,7 @@ class SupabaseTripRepository implements TripRepository {
     required String verb,
     required Trip trip,
     required List<TripParticipant> participants,
+    String? driverName,
   }) {
     final actor = actorName.trim().isEmpty ? 'Un miembro' : actorName.trim();
     final d = trip.tripDate;
@@ -730,7 +754,13 @@ class SupabaseTripRepository implements TripRepository {
     }
     final count = participants.map((p) => p.memberId).toSet().length;
     final peopleLabel = count == 1 ? '1 persona' : '$count personas';
-    return '$actor $verb del $dateLabel (${trip.mode.label} · $peopleLabel)';
+    final trimmedDriver = driverName?.trim() ?? '';
+    final hasCustomDriver =
+        trip.driverMemberId != null && trip.driverMemberId!.trim().isNotEmpty;
+    final driverSuffix = hasCustomDriver && trimmedDriver.isNotEmpty
+        ? ' · conduce $trimmedDriver'
+        : '';
+    return '$actor $verb del $dateLabel (${trip.mode.label} · $peopleLabel)$driverSuffix';
   }
 
   /// Formats a human-readable Spanish trip deletion log summary.

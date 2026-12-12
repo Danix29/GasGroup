@@ -399,9 +399,44 @@ void main() {
       final trip = Trip.fromJson(json);
       expect(trip.isSpecial, isTrue);
       expect(trip.mode, equals(TripMode.roundTrip));
+      expect(trip.driverMemberId, isNull);
       expect(trip.participants.length, equals(2));
       expect(trip.participants.first.shareAmount, equals(1.1614));
       expect(Trip.fromJson(trip.toJson()), equals(trip));
+    });
+
+    test('Trip JSON round-trip, copyWith, equality, and effectiveDriverId handle driver_member_id', () {
+      final jsonWithDriver = {
+        'id': 'trip-2',
+        'group_id': 'group-1',
+        'trip_date': '2026-12-12',
+        'is_special': false,
+        'mode': 'round_trip',
+        'distance_km': 24.0,
+        'fuel_price_per_l': 1.500,
+        'fuel_source_label': 'Plenoil',
+        'total_cost': 2.34,
+        'driver_member_id': 'friend-ana',
+        'trip_participants': const <Map<String, dynamic>>[],
+      };
+
+      final tripWithDriver = Trip.fromJson(jsonWithDriver);
+      expect(tripWithDriver.driverMemberId, equals('friend-ana'));
+      expect(tripWithDriver.toDbJson()['driver_member_id'], equals('friend-ana'));
+      expect(Trip.fromJson(tripWithDriver.toJson()), equals(tripWithDriver));
+      expect(effectiveDriverId(tripWithDriver, 'driver-1'), equals('friend-ana'));
+
+      final cleared = tripWithDriver.copyWith(driverMemberId: null);
+      expect(cleared.driverMemberId, isNull);
+      expect(cleared.toDbJson()['driver_member_id'], isNull);
+      expect(cleared, isNot(equals(tripWithDriver)));
+      expect(effectiveDriverId(cleared, 'driver-1'), equals('driver-1'));
+
+      final blankDriver = Trip.fromJson({
+        ...jsonWithDriver,
+        'driver_member_id': '   ',
+      });
+      expect(blankDriver.driverMemberId, isNull);
     });
 
     test('TripParticipant.toJson omits empty id/trip_id and includes non-empty values', () {

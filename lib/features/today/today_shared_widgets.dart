@@ -114,12 +114,14 @@ class MemberChipSelector extends StatelessWidget {
     required this.selectedIds,
     required this.onToggle,
     this.enabled = true,
+    this.lockedMemberId,
   });
 
   final List<Member> members;
   final Set<String> selectedIds;
   final ValueChanged<String> onToggle;
   final bool enabled;
+  final String? lockedMemberId;
 
   @override
   Widget build(BuildContext context) {
@@ -136,6 +138,7 @@ class MemberChipSelector extends StatelessWidget {
           _MemberSelectionChip(
             member: member,
             selected: selectedIds.contains(member.id),
+            isLocked: lockedMemberId != null && lockedMemberId == member.id,
             enabled: enabled,
             isDark: isDark,
             ext: ext,
@@ -152,6 +155,7 @@ class _MemberSelectionChip extends StatelessWidget {
   const _MemberSelectionChip({
     required this.member,
     required this.selected,
+    required this.isLocked,
     required this.enabled,
     required this.isDark,
     required this.ext,
@@ -162,6 +166,7 @@ class _MemberSelectionChip extends StatelessWidget {
 
   final Member member;
   final bool selected;
+  final bool isLocked;
   final bool enabled;
   final bool isDark;
   final GasGroupThemeExtension ext;
@@ -177,17 +182,23 @@ class _MemberSelectionChip extends StatelessWidget {
         : ext.surfaceCardColor;
     final borderColor = selected ? memberColor : ext.subtleBorderColor;
 
+    final semanticParts = <String>[
+      member.name,
+      if (!member.isActive) '(archivado)',
+      if (isLocked) 'conductor del viaje',
+    ];
+
     return Semantics(
       button: true,
       selected: selected,
-      enabled: enabled,
-      label: member.isActive ? member.name : '${member.name} (archivado)',
+      enabled: enabled && !isLocked,
+      label: semanticParts.join(' '),
       child: Opacity(
         opacity: enabled ? 1.0 : 0.6,
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            onTap: enabled ? onTap : null,
+            onTap: (enabled && !isLocked) ? onTap : null,
             borderRadius: BorderRadius.circular(14),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
@@ -244,6 +255,28 @@ class _MemberSelectionChip extends StatelessWidget {
                       ),
                     ),
                   ],
+                  if (isLocked) ...[
+                    const SizedBox(width: 5),
+                    Tooltip(
+                      message: 'Conductor del viaje',
+                      child: Container(
+                        key: ValueKey('member_driver_badge_${member.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: memberColor.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Icon(
+                          Icons.directions_car_rounded,
+                          size: 12,
+                          color: memberColor,
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   AnimatedSwitcher(
                     duration: const Duration(milliseconds: 180),
@@ -274,6 +307,126 @@ class _MemberSelectionChip extends StatelessWidget {
   }
 }
 
+/// Compact driver selector row allowing any member to be chosen as trip driver.
+class TripDriverSelector extends StatelessWidget {
+  const TripDriverSelector({
+    super.key,
+    required this.members,
+    required this.regularDriverId,
+    required this.selectedDriverId,
+    required this.onSelectDriver,
+    this.enabled = true,
+  });
+
+  final List<Member> members;
+  final String regularDriverId;
+  final String? selectedDriverId;
+  final ValueChanged<String> onSelectDriver;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    if (members.isEmpty) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final effectiveId =
+        (selectedDriverId != null && selectedDriverId!.trim().isNotEmpty)
+            ? selectedDriverId!
+            : regularDriverId;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ext.subtleBorderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.directions_car_rounded,
+                size: 15,
+                color: colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Conductor',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final member in members)
+                Builder(
+                  builder: (context) {
+                    final isRegular = member.id == regularDriverId ||
+                        (regularDriverId.isEmpty && member.isDriver);
+                    final isSelected = effectiveId == member.id ||
+                        (effectiveId.isEmpty && isRegular);
+                    final memberColor = parseMemberColor(
+                      member.colorHex,
+                      colorScheme.primary,
+                    );
+                    final label = isRegular
+                        ? 'Habitual · ${member.name}'
+                        : member.name;
+
+                    return ChoiceChip(
+                      key: ValueKey('trip_driver_chip_${member.id}'),
+                      selected: isSelected,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      avatar: MemberAvatarBadge(
+                        colorHex: member.colorHex,
+                        avatarIcon: member.avatarIcon,
+                        radius: 10,
+                      ),
+                      label: Text(
+                        label,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight:
+                              isSelected ? FontWeight.w700 : FontWeight.w500,
+                          color: isSelected
+                              ? colorScheme.onSurface
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      selectedColor: memberColor.withValues(
+                        alpha: isDark ? 0.24 : 0.14,
+                      ),
+                      backgroundColor: ext.surfaceCardColor,
+                      side: BorderSide(
+                        color: isSelected ? memberColor : ext.subtleBorderColor,
+                        width: isSelected ? 1.4 : 1.0,
+                      ),
+                      onSelected: enabled
+                          ? (_) => onSelectDriver(member.id)
+                          : null,
+                    );
+                  },
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Shared live cost and per-person split preview box for standard and special trips.
 class TripCostPreviewBanner extends StatelessWidget {
   const TripCostPreviewBanner({
@@ -282,12 +435,14 @@ class TripCostPreviewBanner extends StatelessWidget {
     required this.membersById,
     required this.driverId,
     this.subtitle,
+    this.customDriverName,
   });
 
   final TripCalculationResult calculation;
   final Map<String, Member> membersById;
   final String driverId;
   final String? subtitle;
+  final String? customDriverName;
 
   @override
   Widget build(BuildContext context) {
@@ -352,11 +507,50 @@ class TripCostPreviewBanner extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Coste del viaje',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Coste del viaje',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (customDriverName != null &&
+                            customDriverName!.trim().isNotEmpty &&
+                            participantLegs.isNotEmpty)
+                          Container(
+                            key: const ValueKey('preview_custom_driver_badge'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.tertiaryContainer,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.directions_car_rounded,
+                                  size: 11,
+                                  color: colorScheme.onTertiaryContainer,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Conduce ${customDriverName!.trim()}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: colorScheme.onTertiaryContainer,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                     if (subtitle != null && subtitle!.isNotEmpty) ...[
                       const SizedBox(height: 2),

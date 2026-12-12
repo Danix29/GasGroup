@@ -19,6 +19,7 @@ import 'package:gasgroup/features/today/fuel_banner.dart';
 import 'package:gasgroup/features/today/monthly_glance_card.dart';
 import 'package:gasgroup/features/today/special_trip_sheet.dart';
 import 'package:gasgroup/features/today/today_screen.dart';
+import 'package:gasgroup/features/today/today_shared_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -745,7 +746,10 @@ void main() {
         expect(find.text('Vuelta'), findsOneWidget);
 
         // Deselect Leo from Vuelta (the second Leo chip).
-        final leoChips = find.text('Leo');
+        final leoChips = find.descendant(
+          of: find.byType(MemberChipSelector),
+          matching: find.text('Leo'),
+        );
         expect(leoChips, findsNWidgets(2));
         await tester.ensureVisible(leoChips.last);
         await tester.tap(leoChips.last);
@@ -1058,31 +1062,47 @@ void main() {
         await tester.pumpAndSettle();
 
         // Deselect Ana, Hugo, Leo -> Solo driver
-        await tester.tap(find.text('Ana').first);
-        await tester.tap(find.text('Hugo').first);
-        await tester.tap(find.text('Leo').first);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text('Ana'),
+          ).first,
+        );
+        await tester.tap(
+          find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text('Hugo'),
+          ).first,
+        );
+        await tester.tap(
+          find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text('Leo'),
+          ).first,
+        );
         await tester.pumpAndSettle();
 
         expect(find.text('Solo conductor · 0,00 € a amigos'), findsOneWidget);
 
-        // Toggle asymmetric split and deselect Carlos from Vuelta -> validation error
+        // Toggle asymmetric split: Carlos is locked as trip driver so tapping him in Vuelta keeps him selected.
         final splitToggle = find.text('Separar ida y vuelta por persona');
         await tester.ensureVisible(splitToggle);
         await tester.tap(splitToggle);
         await tester.pumpAndSettle();
 
-        await tester.ensureVisible(find.text('Carlos').last);
-        await tester.tap(find.text('Carlos').last);
+        final carlosVuelta = find.descendant(
+          of: find.byType(MemberChipSelector),
+          matching: find.text('Carlos'),
+        ).last;
+        await tester.ensureVisible(carlosVuelta);
+        await tester.tap(carlosVuelta);
         await tester.pumpAndSettle();
 
-        expect(
-          find.textContaining('Selecciona al menos una persona'),
-          findsOneWidget,
-        );
+        expect(find.text('Solo conductor · 0,00 € a amigos'), findsOneWidget);
         final saveBtn = tester.widget<FilledButton>(
           find.widgetWithText(FilledButton, 'Guardar viaje'),
         );
-        expect(saveBtn.onPressed, isNull);
+        expect(saveBtn.onPressed, isNotNull);
 
         // Step to previous day (Dec 10) where a trip exists
         await tester.ensureVisible(find.byTooltip('Día anterior'));
@@ -1190,33 +1210,35 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Enable asymmetric split and deselect everyone from Vuelta.
+        // Enable asymmetric split and deselect passengers from Vuelta while driver stays locked.
         final splitToggle = find.text('Separar ida y vuelta por persona');
         await tester.ensureVisible(splitToggle);
         await tester.tap(splitToggle);
         await tester.pumpAndSettle();
 
         for (final name in ['Carlos', 'Ana', 'Hugo', 'Leo']) {
-          final chip = find.text(name).last;
+          final chip = find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text(name),
+          ).last;
           await tester.ensureVisible(chip);
           await tester.tap(chip);
           await tester.pumpAndSettle();
         }
 
-        expect(
-          find.text('Selecciona al menos una persona en el trayecto de vuelta.'),
-          findsOneWidget,
-        );
+        // Carlos remained locked in Vuelta, so asymmetric shares appear (Carlos 1,46 €, others 0,29 €).
+        expect(find.text('Reparto asimétrico por trayecto'), findsOneWidget);
+        expect(find.textContaining('1,46 €'), findsOneWidget);
         expect(
           tester
               .widget<FilledButton>(
                 find.widgetWithText(FilledButton, 'Guardar viaje'),
               )
               .onPressed,
-          isNull,
+          isNotNull,
         );
 
-        // Switch to Solo ida, then back to Ida y vuelta -> symmetric, no stale error.
+        // Switch to Solo ida, then back to Ida y vuelta -> symmetric again.
         await tester.ensureVisible(find.text('Solo ida'));
         await tester.tap(find.text('Solo ida'));
         await tester.pumpAndSettle();
@@ -1252,8 +1274,12 @@ void main() {
         await tester.tap(find.text('Solo ida'));
         await tester.pumpAndSettle();
 
-        await tester.ensureVisible(find.text('Leo'));
-        await tester.tap(find.text('Leo'));
+        final leoInChips = find.descendant(
+          of: find.byType(MemberChipSelector),
+          matching: find.text('Leo'),
+        );
+        await tester.ensureVisible(leoInChips);
+        await tester.tap(leoInChips);
         await tester.pumpAndSettle();
         expect(find.text('0,39 € / pers.'), findsOneWidget);
 
@@ -1505,8 +1531,20 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Viaje estándar (guardado)'), findsOneWidget);
-        expect(find.text('Marta Archivada'), findsOneWidget);
-        expect(find.text('(archivado)'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text('Marta Archivada'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(MemberChipSelector),
+            matching: find.text('(archivado)'),
+          ),
+          findsOneWidget,
+        );
         expect(find.text('Pablo Archivado'), findsNothing);
         expect(find.text('Reparto equitativo (2 personas)'), findsOneWidget);
         expect(find.text('1,17 € / pers.'), findsOneWidget);
@@ -1587,16 +1625,20 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(SpecialTripSheet), findsOneWidget);
+        final sheetChips = find.descendant(
+          of: find.byType(SpecialTripSheet),
+          matching: find.byType(MemberChipSelector),
+        );
         expect(
           find.descendant(
-            of: find.byType(SpecialTripSheet),
+            of: sheetChips,
             matching: find.text('Marta Archivada'),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
-            of: find.byType(SpecialTripSheet),
+            of: sheetChips,
             matching: find.text('(archivado)'),
           ),
           findsOneWidget,
@@ -1847,6 +1889,226 @@ void main() {
           find.text('Sin viaje hoy · 0,00 € (no fue nadie)'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'per-trip driver selector locks chosen driver, auto-includes them, persists driverMemberId, resets to null for regular driver, and clears on no-riders',
+      (tester) async {
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('trip_driver_selector')), findsOneWidget);
+        expect(find.text('Habitual · Carlos'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('member_driver_badge_$driverId')),
+          findsOneWidget,
+        );
+
+        // Deselect Ana from participants first.
+        final anaParticipant = find.descendant(
+          of: find.byType(MemberChipSelector),
+          matching: find.text('Ana'),
+        );
+        await tester.tap(anaParticipant);
+        await tester.pumpAndSettle();
+        expect(find.text('Reparto equitativo (3 personas)'), findsOneWidget);
+
+        // Select Ana as trip driver -> auto-adds Ana, locks her chip, shows Conduce Ana badge.
+        final anaDriverChip = find.descendant(
+          of: find.byKey(const ValueKey('trip_driver_selector')),
+          matching: find.byKey(const ValueKey('trip_driver_chip_$anaId')),
+        );
+        await tester.ensureVisible(anaDriverChip);
+        await tester.tap(anaDriverChip);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Reparto equitativo (4 personas)'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('member_driver_badge_$anaId')),
+          findsOneWidget,
+        );
+        expect(find.text('Conduce Ana'), findsOneWidget);
+
+        // Attempting to deselect Ana while she is driver does nothing.
+        await tester.tap(anaParticipant);
+        await tester.pumpAndSettle();
+        expect(find.text('Reparto equitativo (4 personas)'), findsOneWidget);
+
+        // Regular driver Carlos can now be deselected when Ana drives.
+        final carlosParticipant = find.descendant(
+          of: find.byType(MemberChipSelector),
+          matching: find.text('Carlos'),
+        );
+        await tester.tap(carlosParticipant);
+        await tester.pumpAndSettle();
+        expect(find.text('Reparto equitativo (3 personas)'), findsOneWidget);
+
+        // Save trip -> driverMemberId == anaId, Carlos not in participants.
+        final saveBtn = find.text('Guardar viaje');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        final savedCustom = tripRepo.upsertedStandardTrips.last;
+        expect(savedCustom.driverMemberId, anaId);
+        expect(
+          savedCustom.participants.map((p) => p.memberId).toList(),
+          [anaId, hugoId, leoId],
+        );
+
+        // Switch back to regular driver -> resets driverMemberId to null and auto-includes Carlos.
+        final carlosDriverChip = find.descendant(
+          of: find.byKey(const ValueKey('trip_driver_selector')),
+          matching: find.byKey(const ValueKey('trip_driver_chip_$driverId')),
+        );
+        await tester.ensureVisible(carlosDriverChip);
+        await tester.tap(carlosDriverChip);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Conduce Ana'), findsNothing);
+        expect(find.text('Reparto equitativo (4 personas)'), findsOneWidget);
+
+        final updateBtn = find.text('Actualizar viaje');
+        await tester.ensureVisible(updateBtn);
+        await tester.tap(updateBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips.last.driverMemberId, isNull);
+
+        // Select Ana again, then tap "Hoy no fue nadie" -> clears custom driver.
+        await tester.ensureVisible(anaDriverChip);
+        await tester.tap(anaDriverChip);
+        await tester.pumpAndSettle();
+        expect(find.text('Conduce Ana'), findsOneWidget);
+
+        final noRidersBtn = find.byKey(const ValueKey('no_riders_today_button'));
+        await tester.ensureVisible(noRidersBtn);
+        await tester.tap(noRidersBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('Conduce Ana'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'restores custom driver on existing standard trip and supports custom driver in SpecialTripSheet',
+      (tester) async {
+        final existingCustomTrip = Trip(
+          id: 'trip-ana-drove',
+          groupId: groupId,
+          tripDate: targetDate,
+          isSpecial: false,
+          mode: TripMode.roundTrip,
+          distanceKm: 24.0,
+          fuelPricePerL: 1.500,
+          fuelSourceLabel: 'Plenoil Torrejón',
+          totalCost: 2.34,
+          driverMemberId: anaId,
+          participants: const [
+            TripParticipant(
+              id: 'tp-ana',
+              tripId: 'trip-ana-drove',
+              memberId: anaId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+            TripParticipant(
+              id: 'tp-hugo',
+              tripId: 'trip-ana-drove',
+              memberId: hugoId,
+              leg: TripLeg.both,
+              shareAmount: 1.17,
+            ),
+          ],
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository(initialTrips: [existingCustomTrip]);
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: _FakeFuelPriceService(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Conduce Ana'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('member_driver_badge_$anaId')),
+          findsOneWidget,
+        );
+
+        // Open SpecialTripSheet and select Ana as driver.
+        await tester.ensureVisible(find.text('+ Especial'));
+        await tester.tap(find.text('+ Especial'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SpecialTripSheet), findsOneWidget);
+        final specialDriverChip = find.descendant(
+          of: find.byKey(const ValueKey('special_trip_driver_selector')),
+          matching: find.byKey(const ValueKey('trip_driver_chip_$anaId')),
+        );
+        await tester.ensureVisible(specialDriverChip);
+        await tester.tap(specialDriverChip);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.text('Conduce Ana'),
+          ),
+          findsOneWidget,
+        );
+
+        // Tapping Ana inside SpecialTripSheet's MemberChipSelector cannot deselect her.
+        final specialAnaChip = find.descendant(
+          of: find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.byType(MemberChipSelector),
+          ),
+          matching: find.text('Ana'),
+        );
+        await tester.ensureVisible(specialAnaChip);
+        await tester.tap(specialAnaChip);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(SpecialTripSheet),
+            matching: find.text('Reparto equitativo (4 personas)'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.ensureVisible(find.text('Guardar viaje especial'));
+        await tester.tap(find.text('Guardar viaje especial'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.createdSpecialTrips, hasLength(1));
+        expect(tripRepo.createdSpecialTrips.single.driverMemberId, anaId);
       },
     );
   });

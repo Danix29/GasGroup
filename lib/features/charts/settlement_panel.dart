@@ -146,6 +146,7 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
     required GasGroupThemeExtension ext,
   }) {
     final driverId = _resolveDriverId(members, activeMember);
+    final driverName = _resolveDriverName(members);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -179,6 +180,7 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
                 if (i > 0) const SizedBox(height: 10),
                 _MemberBalanceTile(
                   balance: report.memberBalances[i],
+                  driverName: driverName,
                   isDriverView: isDriverView,
                   isBusy: _isMutating,
                   onTogglePaid: group == null
@@ -205,6 +207,15 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
               ],
             ],
           ),
+        if (report.otherDebts.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _OtherDebtsInfoCard(
+            otherDebts: report.otherDebts,
+            theme: theme,
+            colorScheme: colorScheme,
+            ext: ext,
+          ),
+        ],
         const SizedBox(height: 14),
         if (!isDriverView) ...[
           Row(
@@ -231,7 +242,11 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
           FilledButton.icon(
             onPressed: _isSharing
                 ? null
-                : () => _handleShareWhatsapp(group: group, report: report),
+                : () => _handleShareWhatsapp(
+                      group: group,
+                      report: report,
+                      driverName: driverName,
+                    ),
             icon: const Icon(Icons.share_rounded),
             label: const Text('Compartir resumen WhatsApp'),
           ),
@@ -262,6 +277,13 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
       if (m.isDriver) return m.id;
     }
     return activeMember?.id ?? '';
+  }
+
+  String _resolveDriverName(List<Member> members) {
+    for (final m in members) {
+      if (m.isDriver) return m.name;
+    }
+    return 'Conductor';
   }
 
   Future<void> _handleSetMemberPaid({
@@ -340,6 +362,7 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
   Future<void> _handleShareWhatsapp({
     required GroupConfig group,
     required MonthlyBalanceReport report,
+    required String driverName,
   }) async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
@@ -347,6 +370,7 @@ class _SettlementPanelState extends ConsumerState<SettlementPanel> {
     final summary = WhatsappSummaryFormatter.format(
       groupName: group.name,
       report: report,
+      driverName: driverName,
     );
 
     try {
@@ -454,6 +478,7 @@ class _BalanceKpiRow extends StatelessWidget {
 class _MemberBalanceTile extends StatelessWidget {
   const _MemberBalanceTile({
     required this.balance,
+    required this.driverName,
     required this.isDriverView,
     required this.isBusy,
     required this.onTogglePaid,
@@ -464,6 +489,7 @@ class _MemberBalanceTile extends StatelessWidget {
   });
 
   final MemberMonthlyBalance balance;
+  final String driverName;
   final bool isDriverView;
   final bool isBusy;
   final ValueChanged<bool>? onTogglePaid;
@@ -475,13 +501,18 @@ class _MemberBalanceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final member = balance.member;
-    final hasDelta = balance.isPaid && balance.pendingDelta != 0.0;
+    final isNegativeBalance = balance.totalOwed < 0;
+    final hasDelta = !isNegativeBalance && balance.isPaid && balance.pendingDelta != 0.0;
     final tripsLabel =
         balance.tripCount == 1 ? '1 viaje' : '${balance.tripCount} viajes';
 
     final String statusText;
     final Color statusColor;
-    if (!balance.isPaid) {
+    if (isNegativeBalance && (!balance.isPaid || balance.paidAmount == 0.0)) {
+      statusText =
+          '$driverName debe ${CurrencyFormat.euros(balance.totalOwed.abs())}';
+      statusColor = ext.paidColor;
+    } else if (!balance.isPaid) {
       statusText = 'Pendiente';
       statusColor = ext.pendingColor;
     } else if (balance.pendingDelta == 0.0) {
@@ -558,13 +589,29 @@ class _MemberBalanceTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    CurrencyFormat.euros(balance.totalOwed),
+                    CurrencyFormat.euros(
+                      isNegativeBalance
+                          ? balance.totalOwed.abs()
+                          : balance.totalOwed,
+                    ),
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w800,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
-                  if (isDriverView)
+                  if (isNegativeBalance)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'A favor de ${member.name}',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: ext.paidColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    )
+                  else if (isDriverView &&
+                      (balance.totalOwed > 0 || balance.isPaid))
                     Switch(
                       key: ValueKey('settlement_paid_switch_${member.id}'),
                       value: balance.isPaid,
@@ -587,6 +634,77 @@ class _MemberBalanceTile extends StatelessWidget {
                 ),
                 label: const Text('Reconfirmar pago'),
               ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _OtherDebtsInfoCard extends StatelessWidget {
+  const _OtherDebtsInfoCard({
+    required this.otherDebts,
+    required this.theme,
+    required this.colorScheme,
+    required this.ext,
+  });
+
+  final List<MemberDebt> otherDebts;
+  final ThemeData theme;
+  final ColorScheme colorScheme;
+  final GasGroupThemeExtension ext;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('settlement_other_debts_card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: ext.subtleBorderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.swap_horiz_rounded,
+                size: 16,
+                color: colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Entre amigos',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (var i = 0; i < otherDebts.length; i++) ...[
+            if (i > 0) const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${otherDebts[i].debtor.name} → ${otherDebts[i].creditor.name}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Text(
+                  CurrencyFormat.euros(otherDebts[i].amount),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
             ),
           ],
         ],

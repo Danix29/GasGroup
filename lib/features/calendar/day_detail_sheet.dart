@@ -311,6 +311,7 @@ class _DayDetailSheetState extends ConsumerState<DayDetailSheet> {
       fuelPricePerL: trip.fuelPricePerL,
       fuelSourceLabel: trip.fuelSourceLabel,
       totalCost: trip.totalCost,
+      driverMemberId: trip.driverMemberId,
       notes: trip.notes,
       createdBy: actorId.isEmpty ? null : actorId,
       updatedBy: actorId.isEmpty ? null : actorId,
@@ -804,6 +805,11 @@ class _TripDetailCard extends StatelessWidget {
         : CurrencyFormat.pricePerLiter(trip.fuelPricePerL);
 
     final notesText = trip.notes?.trim() ?? '';
+    final rawDriverId = trip.driverMemberId?.trim();
+    final hasCustomDriver = rawDriverId != null && rawDriverId.isNotEmpty;
+    final customDriverName = hasCustomDriver
+        ? (membersById[rawDriverId]?.name ?? 'otro miembro')
+        : null;
 
     return Card(
       child: Padding(
@@ -885,6 +891,36 @@ class _TripDetailCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (customDriverName != null)
+                        Container(
+                          key: ValueKey('trip_driver_chip_${trip.id}'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colorScheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.directions_car_rounded,
+                                size: 12,
+                                color: colorScheme.onTertiaryContainer,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Conduce $customDriverName',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colorScheme.onTertiaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                     ],
                   ),
                 ),

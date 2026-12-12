@@ -520,6 +520,15 @@ class LocalTripRepository implements TripRepository {
     return bUpdated.compareTo(aUpdated);
   }
 
+  String? _resolveMemberName(String? memberId) {
+    final id = _normalizeNullableId(memberId);
+    if (id == null) return null;
+    for (final member in _store._members) {
+      if (member.id == id) return member.name;
+    }
+    return null;
+  }
+
   List<TripParticipant> _bindParticipants(
     String tripId,
     List<TripParticipant> participants,
@@ -594,11 +603,13 @@ class LocalTripRepository implements TripRepository {
             normalizedActorId)
         : (_normalizeNullableId(trip.createdBy) ?? normalizedActorId);
 
+    final normalizedDriverId = _normalizeNullableId(trip.driverMemberId);
     final boundParticipants = _bindParticipants(tripId, participants);
     final saved = trip.copyWith(
       id: tripId,
       tripDate: normalizedDate,
       isSpecial: false,
+      driverMemberId: normalizedDriverId,
       createdBy: createdBy,
       updatedBy: normalizedActorId,
       updatedAt: nowUtc,
@@ -623,6 +634,7 @@ class LocalTripRepository implements TripRepository {
           verb: 'guardó viaje',
           trip: saved,
           participants: boundParticipants,
+          driverName: _resolveMemberName(saved.driverMemberId),
         ),
         createdAt: nowUtc,
       ),
@@ -646,6 +658,7 @@ class LocalTripRepository implements TripRepository {
     }
 
     final normalizedActorId = _normalizeNullableId(actorMemberId);
+    final normalizedDriverId = _normalizeNullableId(trip.driverMemberId);
     final nowUtc = _store._now().toUtc();
     final tripId = _store._generateUuidV4();
     final boundParticipants = _bindParticipants(tripId, participants);
@@ -654,6 +667,7 @@ class LocalTripRepository implements TripRepository {
       id: tripId,
       tripDate: normalizedDate,
       isSpecial: true,
+      driverMemberId: normalizedDriverId,
       createdBy: _normalizeNullableId(trip.createdBy) ?? normalizedActorId,
       updatedBy: normalizedActorId,
       updatedAt: nowUtc,
@@ -673,6 +687,7 @@ class LocalTripRepository implements TripRepository {
           verb: 'añadió viaje especial',
           trip: saved,
           participants: boundParticipants,
+          driverName: _resolveMemberName(saved.driverMemberId),
         ),
         createdAt: nowUtc,
       ),
@@ -716,6 +731,7 @@ class LocalTripRepository implements TripRepository {
     }
 
     final normalizedActorId = _normalizeNullableId(actorMemberId);
+    final normalizedDriverId = _normalizeNullableId(trip.driverMemberId);
     final nowUtc = _store._now().toUtc();
     final boundParticipants = _bindParticipants(existing.id, participants);
 
@@ -723,6 +739,7 @@ class LocalTripRepository implements TripRepository {
       id: existing.id,
       tripDate: normalizedDate,
       isSpecial: existing.isSpecial,
+      driverMemberId: normalizedDriverId,
       createdBy: existing.createdBy ?? _normalizeNullableId(trip.createdBy),
       updatedBy: normalizedActorId,
       updatedAt: nowUtc,
@@ -742,6 +759,7 @@ class LocalTripRepository implements TripRepository {
           verb: 'actualizó viaje',
           trip: saved,
           participants: boundParticipants,
+          driverName: _resolveMemberName(saved.driverMemberId),
         ),
         createdAt: nowUtc,
       ),

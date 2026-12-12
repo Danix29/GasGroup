@@ -7,12 +7,17 @@ abstract final class WhatsappSummaryFormatter {
   static String format({
     required String groupName,
     required MonthlyBalanceReport report,
+    String? driverName,
   }) {
     final monthLabel = CurrencyFormat.monthYearEs(report.yearMonth);
     final tripsLabel =
         report.totalTrips == 1 ? '1 viaje' : '${report.totalTrips} viajes';
     final avgPrice = CurrencyFormat.pricePerLiter(report.averageFuelPrice);
     final totalSpend = CurrencyFormat.euros(report.totalCarSpend);
+    final resolvedDriver =
+        (driverName != null && driverName.trim().isNotEmpty)
+            ? driverName.trim()
+            : 'Conductor';
 
     final buffer = StringBuffer()
       ..writeln('🚗 *$groupName* — $monthLabel')
@@ -25,9 +30,16 @@ abstract final class WhatsappSummaryFormatter {
         ..writeln('💶 *Desglose por persona:*');
 
       for (final balance in report.memberBalances) {
-        final owed = CurrencyFormat.euros(balance.totalOwed);
-        final status = _formatStatus(balance);
-        buffer.writeln('• ${balance.member.name}: $owed — $status');
+        if (balance.totalOwed < 0) {
+          final absOwed = CurrencyFormat.euros(balance.totalOwed.abs());
+          buffer.writeln(
+            '• $resolvedDriver debe a ${balance.member.name} $absOwed',
+          );
+        } else {
+          final owed = CurrencyFormat.euros(balance.totalOwed);
+          final status = _formatStatus(balance);
+          buffer.writeln('• ${balance.member.name}: $owed — $status');
+        }
       }
 
       final collectible =
@@ -35,6 +47,20 @@ abstract final class WhatsappSummaryFormatter {
       buffer
         ..writeln()
         ..write('💰 Pendiente por cobrar: $collectible');
+    }
+
+    if (report.otherDebts.isNotEmpty) {
+      if (report.memberBalances.isNotEmpty) {
+        buffer.writeln();
+      }
+      buffer
+        ..writeln()
+        ..writeln('🤝 *Entre amigos:*');
+      for (final debt in report.otherDebts) {
+        buffer.writeln(
+          '• ${debt.debtor.name} → ${debt.creditor.name}: ${CurrencyFormat.euros(debt.amount)}',
+        );
+      }
     }
 
     return buffer.toString().trimRight();

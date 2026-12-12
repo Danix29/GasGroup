@@ -1,5 +1,17 @@
 const Object _unset = Object();
 
+String? _normalizeOptionalId(String? value) {
+  if (value == null) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+/// Returns the effective driver member ID for [trip], falling back to
+/// [regularDriverId] when `trip.driverMemberId` is null or blank.
+String effectiveDriverId(Trip trip, String regularDriverId) {
+  return _normalizeOptionalId(trip.driverMemberId) ?? regularDriverId;
+}
+
 /// Trip route/distance mode persisted in `trips.mode`.
 enum TripMode {
   roundTrip('round_trip', 'Ida y vuelta'),
@@ -136,6 +148,7 @@ class Trip {
     required this.fuelPricePerL,
     required this.fuelSourceLabel,
     required this.totalCost,
+    this.driverMemberId,
     this.notes,
     this.createdBy,
     this.updatedBy,
@@ -152,6 +165,7 @@ class Trip {
   final double fuelPricePerL;
   final String fuelSourceLabel;
   final double totalCost;
+  final String? driverMemberId;
   final String? notes;
   final String? createdBy;
   final String? updatedBy;
@@ -183,6 +197,8 @@ class Trip {
       fuelPricePerL: _parseNum(json['fuel_price_per_l']),
       fuelSourceLabel: json['fuel_source_label'] as String,
       totalCost: _parseNum(json['total_cost']),
+      driverMemberId:
+          _normalizeOptionalId(json['driver_member_id'] as String?),
       notes: json['notes'] as String?,
       createdBy: json['created_by'] as String?,
       updatedBy: json['updated_by'] as String?,
@@ -220,6 +236,7 @@ class Trip {
       'fuel_price_per_l': fuelPricePerL,
       'fuel_source_label': fuelSourceLabel,
       'total_cost': totalCost,
+      'driver_member_id': _normalizeOptionalId(driverMemberId),
       'notes': notes,
       'created_by': createdBy,
       'updated_by': updatedBy,
@@ -237,6 +254,7 @@ class Trip {
     double? fuelPricePerL,
     String? fuelSourceLabel,
     double? totalCost,
+    Object? driverMemberId = _unset,
     Object? notes = _unset,
     Object? createdBy = _unset,
     Object? updatedBy = _unset,
@@ -253,6 +271,9 @@ class Trip {
       fuelPricePerL: fuelPricePerL ?? this.fuelPricePerL,
       fuelSourceLabel: fuelSourceLabel ?? this.fuelSourceLabel,
       totalCost: totalCost ?? this.totalCost,
+      driverMemberId: identical(driverMemberId, _unset)
+          ? this.driverMemberId
+          : _normalizeOptionalId(driverMemberId as String?),
       notes: identical(notes, _unset) ? this.notes : notes as String?,
       createdBy:
           identical(createdBy, _unset) ? this.createdBy : createdBy as String?,
@@ -278,6 +299,7 @@ class Trip {
             other.fuelPricePerL == fuelPricePerL &&
             other.fuelSourceLabel == fuelSourceLabel &&
             other.totalCost == totalCost &&
+            other.driverMemberId == driverMemberId &&
             other.notes == notes &&
             other.createdBy == createdBy &&
             other.updatedBy == updatedBy &&
@@ -296,6 +318,7 @@ class Trip {
         fuelPricePerL,
         fuelSourceLabel,
         totalCost,
+        driverMemberId,
         notes,
         createdBy,
         updatedBy,
