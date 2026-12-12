@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'consumption_profile.dart';
 import 'fuel_models.dart';
 
 const Object _unset = Object();
@@ -33,6 +36,7 @@ class GroupConfig {
     this.stationName,
     this.manualPriceOverride,
     this.driverPinHash,
+    this.consumptionProfile,
   });
 
   final String id;
@@ -45,6 +49,10 @@ class GroupConfig {
   final String? stationName;
   final double? manualPriceOverride;
   final String? driverPinHash;
+  final ConsumptionProfile? consumptionProfile;
+
+  ConsumptionProfile get effectiveConsumptionProfile =>
+      consumptionProfile ?? ConsumptionProfile.defaults;
 
   factory GroupConfig.fromJson(Map<String, dynamic> json) {
     return GroupConfig(
@@ -66,6 +74,7 @@ class GroupConfig {
           ? _parseNum(json['manual_price_override'])
           : null,
       driverPinHash: json['driver_pin_hash'] as String?,
+      consumptionProfile: _parseConsumptionProfile(json['consumption_profile']),
     );
   }
 
@@ -81,6 +90,7 @@ class GroupConfig {
       'station_name': stationName,
       'manual_price_override': manualPriceOverride,
       'driver_pin_hash': driverPinHash,
+      'consumption_profile': consumptionProfile?.toJson(),
     };
   }
 
@@ -95,6 +105,7 @@ class GroupConfig {
     Object? stationName = _unset,
     Object? manualPriceOverride = _unset,
     Object? driverPinHash = _unset,
+    Object? consumptionProfile = _unset,
   }) {
     return GroupConfig(
       id: id ?? this.id,
@@ -114,6 +125,9 @@ class GroupConfig {
       driverPinHash: identical(driverPinHash, _unset)
           ? this.driverPinHash
           : driverPinHash as String?,
+      consumptionProfile: identical(consumptionProfile, _unset)
+          ? this.consumptionProfile
+          : consumptionProfile as ConsumptionProfile?,
     );
   }
 
@@ -130,7 +144,8 @@ class GroupConfig {
             other.stationId == stationId &&
             other.stationName == stationName &&
             other.manualPriceOverride == manualPriceOverride &&
-            other.driverPinHash == driverPinHash;
+            other.driverPinHash == driverPinHash &&
+            other.consumptionProfile == consumptionProfile;
   }
 
   @override
@@ -145,6 +160,7 @@ class GroupConfig {
         stationName,
         manualPriceOverride,
         driverPinHash,
+        consumptionProfile,
       );
 
   @override
@@ -154,6 +170,26 @@ class GroupConfig {
   static double _parseNum(dynamic value) {
     if (value is num) return value.toDouble();
     return double.parse(value.toString());
+  }
+
+  static ConsumptionProfile? _parseConsumptionProfile(Object? raw) {
+    if (raw == null) return null;
+    if (raw is Map) {
+      return ConsumptionProfile.fromJson(Map<String, dynamic>.from(raw));
+    }
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return ConsumptionProfile.fromJson(
+            Map<String, dynamic>.from(decoded),
+          );
+        }
+      } on Object {
+        return null;
+      }
+    }
+    return null;
   }
 }
 

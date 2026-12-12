@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../profile/member_profile_sheet.dart';
 import 'car_fuel_section.dart';
+import 'consumption_profile_section.dart';
 import 'members_section.dart';
 import 'theme_picker_section.dart';
 
@@ -102,6 +103,8 @@ class SettingsScreen extends ConsumerWidget {
               const ThemePickerSection(),
               const SizedBox(height: 14),
               const CarFuelSection(),
+              const SizedBox(height: 14),
+              const ConsumptionProfileSection(),
               const SizedBox(height: 14),
               const MembersSection(),
             ],

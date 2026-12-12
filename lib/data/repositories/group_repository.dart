@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../domain/models/consumption_profile.dart';
 import '../../domain/models/fuel_models.dart';
 import '../../domain/models/group_models.dart';
 
@@ -19,6 +20,7 @@ abstract class GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   });
 
   Future<GroupConfig?> findGroupByInviteCode(String inviteCode);
@@ -86,6 +88,7 @@ class SupabaseGroupRepository implements GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   }) async {
     await _ensureSignedIn();
 
@@ -139,7 +142,15 @@ class SupabaseGroupRepository implements GroupRepository {
       }
     }
 
-    return GroupConfig.fromJson(groupRow!);
+    final created = GroupConfig.fromJson(groupRow!);
+    if (consumptionProfile != null) {
+      final withProfile = created.copyWith(
+        consumptionProfile: consumptionProfile,
+      );
+      await updateGroupConfig(withProfile);
+      return withProfile;
+    }
+    return created;
   }
 
   @override
@@ -232,6 +243,7 @@ class SupabaseGroupRepository implements GroupRepository {
           'station_name': config.stationName,
           'manual_price_override': config.manualPriceOverride,
           'driver_pin_hash': config.driverPinHash,
+          'consumption_profile': config.consumptionProfile?.toJson(),
         })
         .eq('id', config.id);
   }

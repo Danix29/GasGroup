@@ -13,12 +13,14 @@ import 'package:gasgroup/data/repositories/group_repository.dart';
 import 'package:gasgroup/data/repositories/settlement_repository.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
 import 'package:gasgroup/data/services/fuel_price_service.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
 import 'package:gasgroup/features/profile/member_profile_sheet.dart';
 import 'package:gasgroup/features/settings/car_fuel_section.dart';
+import 'package:gasgroup/features/settings/consumption_profile_section.dart';
 import 'package:gasgroup/features/settings/members_section.dart';
 import 'package:gasgroup/features/settings/settings_screen.dart';
 import 'package:gasgroup/features/settings/station_search_sheet.dart';
@@ -92,6 +94,7 @@ class _FakeGroupRepository implements GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   }) =>
       throw UnimplementedError();
 
@@ -482,6 +485,7 @@ void main() {
 
         expect(find.byType(ThemePickerSection), findsOneWidget);
         expect(find.byType(CarFuelSection), findsOneWidget);
+        expect(find.byType(ConsumptionProfileSection), findsOneWidget);
         expect(find.byType(MembersSection), findsOneWidget);
 
         // Tap AMOLED display mode.
@@ -1291,6 +1295,179 @@ void main() {
 
         expect(groupRepo.updatedMembers.last.colorHex, '#06B6D4');
         expect(groupRepo.updatedMembers.last.avatarIcon, 'headphones');
+      },
+    );
+
+    testWidgets(
+      'ConsumptionProfileSection displays live summary, toggles flip preview, steppers/slider update and reset button restores defaults',
+      (tester) async {
+        final groupRepo = _FakeGroupRepository(
+          group: baseGroup.copyWith(manualPriceOverride: 1.395),
+          members: sampleMembers,
+        );
+        final fuelService = _FakeFuelPriceService();
+        addTearDown(groupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: groupRepo,
+          fuelService: fuelService,
+        );
+
+        expect(find.text('Consumo realista'), findsOneWidget);
+        final summaryFinder =
+            find.byKey(const ValueKey('consumption_summary_text'));
+        expect(summaryFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(summaryFinder).data,
+          'Con estos ajustes: 6,5 → 8,8 L/100 km (24 km ida y vuelta ≈ 2,94 €)',
+        );
+
+        // Toggle A/C off -> flips summary preview and updates GroupConfig.
+        final acSwitch = find.byKey(const ValueKey('consumption_ac_switch'));
+        await tester.ensureVisible(acSwitch);
+        await tester.tap(acSwitch);
+        await tester.pumpAndSettle();
+
+        expect(
+          groupRepo.group.effectiveConsumptionProfile.airConditioningEnabled,
+          isFalse,
+        );
+        expect(
+          tester.widget<Text>(summaryFinder).data,
+          'Con estos ajustes: 6,5 → 8,1 L/100 km (24 km ida y vuelta ≈ 2,72 €)',
+        );
+
+        // Increment basePeople from 4 -> 5.
+        final peoplePlus =
+            find.byKey(const ValueKey('consumption_base_people_plus'));
+        await tester.ensureVisible(peoplePlus);
+        await tester.tap(peoplePlus);
+        await tester.pumpAndSettle();
+        expect(groupRepo.group.effectiveConsumptionProfile.basePeople, 5);
+
+        // Drag traffic slider from 7.5 towards 10.0 -> updates trafficMinutesPerLeg.
+        final sliderFinder =
+            find.byKey(const ValueKey('consumption_traffic_slider'));
+        await tester.ensureVisible(sliderFinder);
+        await tester.drag(sliderFinder, const Offset(200, 0));
+        await tester.pumpAndSettle();
+        expect(
+          groupRepo.group.effectiveConsumptionProfile.trafficMinutesPerLeg,
+          greaterThan(7.5),
+        );
+
+        // Reset button restores ConsumptionProfile.defaults and preview.
+        final resetBtn =
+            find.byKey(const ValueKey('consumption_reset_button'));
+        await tester.ensureVisible(resetBtn);
+        await tester.tap(resetBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          groupRepo.group.effectiveConsumptionProfile,
+          equals(ConsumptionProfile.defaults),
+        );
+        expect(
+          tester.widget<Text>(summaryFinder).data,
+          'Con estos ajustes: 6,5 → 8,8 L/100 km (24 km ida y vuelta ≈ 2,94 €)',
+        );
+      },
+    );
+
+    testWidgets(
+      'ConsumptionProfileSection is read-only for passengers and gates mutations with driver PIN when configured',
+      (tester) async {
+        // 1) Passenger view: all switches, slider, and reset button disabled.
+        final passengerGroupRepo =
+            _FakeGroupRepository(group: baseGroup, members: sampleMembers);
+        addTearDown(passengerGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: passengerGroupRepo,
+          fuelService: _FakeFuelPriceService(),
+          activeMemberId: anaId,
+        );
+
+        expect(
+          tester
+              .widget<Switch>(
+                find.byKey(const ValueKey('consumption_load_switch')),
+              )
+              .onChanged,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<Switch>(
+                find.byKey(const ValueKey('consumption_ac_switch')),
+              )
+              .onChanged,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<Slider>(
+                find.byKey(const ValueKey('consumption_traffic_slider')),
+              )
+              .onChanged,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<OutlinedButton>(
+                find.byKey(const ValueKey('consumption_reset_button')),
+              )
+              .onPressed,
+          isNull,
+        );
+        expect(passengerGroupRepo.updatedConfigs, isEmpty);
+
+        // 2) Driver with PIN configured: toggling A/C prompts showDriverPinDialog.
+        final pinGroup = baseGroup.copyWith(
+          driverPinHash: PinHasher.hashPin('4829', groupId),
+        );
+        final driverGroupRepo =
+            _FakeGroupRepository(group: pinGroup, members: sampleMembers);
+        addTearDown(driverGroupRepo.dispose);
+
+        await buildTestApp(
+          tester,
+          groupRepo: driverGroupRepo,
+          fuelService: _FakeFuelPriceService(),
+        );
+
+        final acSwitch = find.byKey(const ValueKey('consumption_ac_switch'));
+        await tester.ensureVisible(acSwitch);
+        await tester.tap(acSwitch);
+        await tester.pumpAndSettle();
+
+        expect(find.text('PIN de conductor'), findsWidgets);
+        await tester.tap(find.text('Cancelar'));
+        await tester.pumpAndSettle();
+        expect(
+          driverGroupRepo
+              .group.effectiveConsumptionProfile.airConditioningEnabled,
+          isTrue,
+        );
+        expect(driverGroupRepo.updatedConfigs, isEmpty);
+
+        await tester.tap(acSwitch);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, 'PIN de 4 dígitos'),
+          '4829',
+        );
+        await tester.tap(find.text('Desbloquear'));
+        await tester.pumpAndSettle();
+
+        expect(
+          driverGroupRepo
+              .group.effectiveConsumptionProfile.airConditioningEnabled,
+          isFalse,
+        );
+        expect(driverGroupRepo.updatedConfigs, hasLength(1));
       },
     );
   });

@@ -95,14 +95,31 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
           .map((p) => p.memberId)
           .toSet();
 
+      final effectiveInitDriverId =
+          (_tripDriverId != null && _tripDriverId!.isNotEmpty)
+              ? _tripDriverId!
+              : regularDriverId;
+      final legacyDistanceCost = (existing.distanceKm / 100.0) *
+          group.consumptionLPer100Km *
+          existing.fuelPricePerL;
+      final realisticDistanceCalc = TripCostCalculator.calculate(
+        baseDistanceKm: group.baseDistanceKm,
+        consumptionLPer100Km: group.consumptionLPer100Km,
+        fuelPricePerL: existing.fuelPricePerL,
+        mode: TripMode.custom,
+        customDistanceKm: existing.distanceKm,
+        outboundMemberIds: _selectedMemberIds.toList(growable: false),
+        returnMemberIds: _selectedMemberIds.toList(growable: false),
+        driverId: effectiveInitDriverId,
+        profile: group.effectiveConsumptionProfile,
+        ridersCount: _selectedMemberIds.length,
+      );
       final isDistanceFormula = existing.distanceKm > 0 &&
           existing.fuelPricePerL > 0 &&
-          ((existing.distanceKm / 100.0) *
-                      group.consumptionLPer100Km *
-                      existing.fuelPricePerL -
-                  existing.totalCost)
-              .abs() <=
-              0.02;
+          ((legacyDistanceCost - existing.totalCost).abs() <= 0.02 ||
+              (realisticDistanceCalc.isValid &&
+                  (realisticDistanceCalc.totalCost - existing.totalCost).abs() <=
+                      0.02));
 
       if (isDistanceFormula) {
         _costMode = _SpecialCostMode.byDistance;
@@ -228,6 +245,8 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
           outboundMemberIds: orderedSelectedIds,
           returnMemberIds: orderedSelectedIds,
           driverId: effectiveTripDriverId,
+          profile: group.effectiveConsumptionProfile,
+          ridersCount: orderedSelectedIds.length,
         );
       }
     } else {
@@ -252,6 +271,8 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
           outboundMemberIds: orderedSelectedIds,
           returnMemberIds: orderedSelectedIds,
           driverId: effectiveTripDriverId,
+          profile: group.effectiveConsumptionProfile,
+          ridersCount: orderedSelectedIds.length,
         );
       }
     }
@@ -371,8 +392,10 @@ class _SpecialTripSheetState extends ConsumerState<SpecialTripSheet> {
                 decoration: InputDecoration(
                   labelText: 'Distancia (km)',
                   suffixText: 'km',
-                  helperText:
-                      '${group.consumptionLPer100Km.toStringAsFixed(1)} L/100km · ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)}',
+                  helperText: calculation.isValid &&
+                          calculation.breakdown != null
+                      ? '${CurrencyFormat.consumptionPer100Km(calculation.breakdown!.effectiveLPer100Km)} · ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)}'
+                      : '${group.consumptionLPer100Km.toStringAsFixed(1)} L/100km · ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)}',
                 ),
               )
             else

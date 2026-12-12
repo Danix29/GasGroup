@@ -3,7 +3,9 @@ import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gasgroup/data/repositories/group_repository.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
+import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class _FakePostgrestTransformBuilder<T> extends Fake
@@ -70,13 +72,29 @@ class _FakeSupabaseClient extends Fake implements SupabaseClient {
   _FakeSupabaseClient({
     required this.authClient,
     required this.onRpc,
+    this.onUpdateGroup,
+    this.onSelectGroup,
   });
 
   final _FakeGoTrueClient authClient;
   final Future<dynamic> Function(String fn, Map<String, dynamic>? params) onRpc;
+  final Future<void> Function(
+    String groupId,
+    Map<dynamic, dynamic> values,
+  )? onUpdateGroup;
+  final Future<Map<String, dynamic>?> Function(String groupId)? onSelectGroup;
 
   @override
   GoTrueClient get auth => authClient;
+
+  @override
+  SupabaseQueryBuilder from(String table) {
+    return _FakeSupabaseQueryBuilder(
+      table: table,
+      onUpdateGroup: onUpdateGroup,
+      onSelectGroup: onSelectGroup,
+    );
+  }
 
   @override
   PostgrestFilterBuilder<T> rpc<T>(
@@ -86,6 +104,88 @@ class _FakeSupabaseClient extends Fake implements SupabaseClient {
   }) {
     return _FakePostgrestFilterBuilder<T>(
       () async => (await onRpc(fn, params)) as T,
+    );
+  }
+}
+
+class _FakeSupabaseQueryBuilder extends Fake implements SupabaseQueryBuilder {
+  _FakeSupabaseQueryBuilder({
+    required this.table,
+    required this.onUpdateGroup,
+    required this.onSelectGroup,
+  });
+
+  final String table;
+  final Future<void> Function(
+    String groupId,
+    Map<dynamic, dynamic> values,
+  )? onUpdateGroup;
+  final Future<Map<String, dynamic>?> Function(String groupId)? onSelectGroup;
+
+  @override
+  PostgrestFilterBuilder<dynamic> update(Map<dynamic, dynamic> values) {
+    return _FakeGroupsFilterBuilder(
+      onEq: (column, value) async {
+        if (table == 'groups' && column == 'id' && onUpdateGroup != null) {
+          await onUpdateGroup!(value as String, values);
+        }
+        return null;
+      },
+    );
+  }
+
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> select([
+    String columns = '*',
+  ]) {
+    return _FakeGroupsSelectFilterBuilder(
+      onSelectById: (groupId) async {
+        if (table == 'groups' && onSelectGroup != null) {
+          return await onSelectGroup!(groupId);
+        }
+        return null;
+      },
+    );
+  }
+}
+
+class _FakeGroupsFilterBuilder extends Fake
+    implements PostgrestFilterBuilder<dynamic> {
+  _FakeGroupsFilterBuilder({required this.onEq});
+
+  final Future<dynamic> Function(String column, Object value) onEq;
+
+  @override
+  PostgrestFilterBuilder<dynamic> eq(String column, Object value) {
+    return _FakePostgrestFilterBuilder<dynamic>(() => onEq(column, value));
+  }
+}
+
+class _FakeGroupsSelectFilterBuilder extends Fake
+    implements PostgrestFilterBuilder<List<Map<String, dynamic>>> {
+  _FakeGroupsSelectFilterBuilder({
+    required this.onSelectById,
+    this.eqId,
+  });
+
+  final Future<Map<String, dynamic>?> Function(String groupId) onSelectById;
+  final String? eqId;
+
+  @override
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> eq(
+    String column,
+    Object value,
+  ) {
+    return _FakeGroupsSelectFilterBuilder(
+      onSelectById: onSelectById,
+      eqId: column == 'id' ? value as String : eqId,
+    );
+  }
+
+  @override
+  PostgrestTransformBuilder<Map<String, dynamic>?> maybeSingle() {
+    return _FakePostgrestTransformBuilder<Map<String, dynamic>?>(
+      () => onSelectById(eqId ?? ''),
     );
   }
 }
@@ -221,6 +321,81 @@ void main() {
 
         final found = await repo.findGroupByInviteCode('gas-xyz');
         expect(found?.inviteCode, 'GAS-XYZ');
+      },
+    );
+
+    test(
+      'updateGroupConfig, getGroupById, and createGroup read/write consumption_profile JSONB',
+      () async {
+        final auth = _FakeGoTrueClient();
+        final storedGroups = <String, Map<String, dynamic>>{};
+
+        final client = _FakeSupabaseClient(
+          authClient: auth,
+          onRpc: (fn, params) async {
+            if (fn == 'create_group_with_members') {
+              final row = <String, dynamic>{
+                'id': params!['p_group_id'] ?? 'group-prof-1',
+                'invite_code': params['p_invite_code'],
+                'name': params['p_name'],
+                'base_distance_km': params['p_base_distance_km'],
+                'consumption_l_per_100km': params['p_consumption_l_per_100km'],
+                'fuel_type': params['p_fuel_type'],
+                'consumption_profile': null,
+              };
+              storedGroups[row['id'] as String] = row;
+              return row;
+            }
+            return null;
+          },
+          onUpdateGroup: (groupId, values) async {
+            final row = storedGroups[groupId] ?? {'id': groupId};
+            row.addAll(values.cast<String, dynamic>());
+            storedGroups[groupId] = row;
+          },
+          onSelectGroup: (groupId) async => storedGroups[groupId],
+        );
+
+        final repo = SupabaseGroupRepository(client, random: Random(9));
+        final customProfile = ConsumptionProfile.defaults.copyWith(
+          airConditioningEnabled: false,
+          trafficMinutesPerLeg: 9.5,
+          scaleWithRiders: true,
+        );
+
+        final created = await repo.createGroup(
+          groupId: 'group-prof-1',
+          name: 'GasGroup UAH',
+          baseDistanceKm: 24.0,
+          consumptionLPer100Km: 6.5,
+          fuelType: FuelType.gasolina95,
+          driverName: 'Carlos',
+          driverColorHex: '#2563EB',
+          driverAvatarIcon: 'directions_car',
+          initialFriends: const [],
+          consumptionProfile: customProfile,
+        );
+
+        expect(created.consumptionProfile, equals(customProfile));
+        expect(
+          storedGroups['group-prof-1']?['consumption_profile'],
+          equals(customProfile.toJson()),
+        );
+
+        final fetched = await repo.getGroupById('group-prof-1');
+        expect(fetched?.consumptionProfile, equals(customProfile));
+
+        final updatedConfig = GroupConfig(
+          id: 'group-prof-1',
+          inviteCode: created.inviteCode,
+          name: 'GasGroup UAH',
+          consumptionProfile: customProfile.copyWith(headlightsEnabled: false),
+        );
+        await repo.updateGroupConfig(updatedConfig);
+
+        final refetched = await repo.getGroupById('group-prof-1');
+        expect(refetched?.consumptionProfile?.headlightsEnabled, isFalse);
+        expect(refetched?.consumptionProfile?.trafficMinutesPerLeg, equals(9.5));
       },
     );
   });

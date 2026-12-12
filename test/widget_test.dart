@@ -9,6 +9,7 @@ import 'package:gasgroup/data/repositories/group_repository.dart';
 import 'package:gasgroup/data/repositories/settlement_repository.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
 import 'package:gasgroup/data/services/fuel_price_service.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
@@ -52,6 +53,7 @@ class _SmokeGroupRepository implements GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   }) =>
       throw UnimplementedError();
 

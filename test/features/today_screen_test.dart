@@ -10,6 +10,7 @@ import 'package:gasgroup/data/repositories/group_repository.dart';
 import 'package:gasgroup/data/repositories/settlement_repository.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
 import 'package:gasgroup/data/services/fuel_price_service.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/settlement_models.dart';
@@ -86,6 +87,7 @@ class _FakeGroupRepository implements GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   }) =>
       throw UnimplementedError();
 
@@ -607,7 +609,7 @@ void main() {
 
         expect(errorTripRepo.upsertedStandardTrips, hasLength(1));
         expect(errorTripRepo.upsertedStandardTrips.single.fuelPricePerL, 1.50);
-        expect(errorTripRepo.upsertedStandardTrips.single.totalCost, 2.34);
+        expect(errorTripRepo.upsertedStandardTrips.single.totalCost, 3.1591);
       },
     );
 
@@ -692,7 +694,7 @@ void main() {
         expect(find.text('Viaje estándar (guardado)'), findsOneWidget);
         expect(find.text('Actualizar viaje'), findsOneWidget);
         expect(find.text('Guardar viaje'), findsNothing);
-        expect(find.textContaining('1,13 €'), findsWidgets);
+        expect(find.textContaining('1,53 €'), findsWidgets);
 
         final updateBtn = find.text('Actualizar viaje');
         await tester.ensureVisible(updateBtn);
@@ -731,8 +733,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Initially symmetric round trip with 4 people at 1.500 €/L -> 2.34 € total, 0.59 € / person.
-        expect(find.textContaining('2,34 €'), findsWidgets);
+        // Initially symmetric round trip with 4 people at 1.500 €/L -> 3.16 € total, 0.79 € / person.
+        expect(find.textContaining('3,16 €'), findsWidgets);
         expect(find.text('Ida'), findsNothing);
         expect(find.text('Vuelta'), findsNothing);
 
@@ -755,9 +757,9 @@ void main() {
         await tester.tap(leoChips.last);
         await tester.pumpAndSettle();
 
-        // Asymmetric shares: Carlos/Ana/Hugo = 0.6825 (0,68 €), Leo = 0.2925 (0,29 €).
-        expect(find.textContaining('0,68 €'), findsWidgets);
-        expect(find.textContaining('0,29 €'), findsOneWidget);
+        // Asymmetric shares (3.1591 total): Carlos/Ana/Hugo = 0.9214 (0,92 €), Leo = 0.3949 (0,39 €).
+        expect(find.textContaining('0,92 €'), findsWidgets);
+        expect(find.textContaining('0,39 €'), findsOneWidget);
 
         final saveBtn = find.text('Guardar viaje');
         await tester.ensureVisible(saveBtn);
@@ -768,7 +770,7 @@ void main() {
         final leoParticipant =
             saved.participants.firstWhere((p) => p.memberId == leoId);
         expect(leoParticipant.leg, TripLeg.outbound);
-        expect(leoParticipant.shareAmount, 0.2925);
+        expect(leoParticipant.shareAmount, 0.3949);
       },
     );
 
@@ -1226,9 +1228,9 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        // Carlos remained locked in Vuelta, so asymmetric shares appear (Carlos 1,46 €, others 0,29 €).
+        // Carlos remained locked in Vuelta, so asymmetric shares appear (Carlos 1,97 €, others 0,39 €).
         expect(find.text('Reparto asimétrico por trayecto'), findsOneWidget);
-        expect(find.textContaining('1,46 €'), findsOneWidget);
+        expect(find.textContaining('1,97 €'), findsOneWidget);
         expect(
           tester
               .widget<FilledButton>(
@@ -1247,7 +1249,7 @@ void main() {
           find.textContaining('Selecciona al menos una persona'),
           findsNothing,
         );
-        expect(find.text('0,29 € / pers.'), findsOneWidget);
+        expect(find.text('0,39 € / pers.'), findsOneWidget);
 
         await tester.ensureVisible(find.text('Ida y vuelta'));
         await tester.tap(find.text('Ida y vuelta'));
@@ -1259,7 +1261,7 @@ void main() {
           findsNothing,
         );
         expect(find.text('Reparto equitativo (4 personas)'), findsOneWidget);
-        expect(find.text('0,59 € / pers.'), findsOneWidget);
+        expect(find.text('0,79 € / pers.'), findsOneWidget);
         expect(
           tester
               .widget<FilledButton>(
@@ -1281,19 +1283,19 @@ void main() {
         await tester.ensureVisible(leoInChips);
         await tester.tap(leoInChips);
         await tester.pumpAndSettle();
-        expect(find.text('0,39 € / pers.'), findsOneWidget);
+        expect(find.text('0,53 € / pers.'), findsOneWidget);
 
         await tester.ensureVisible(find.text('Solo vuelta'));
         await tester.tap(find.text('Solo vuelta'));
         await tester.pumpAndSettle();
-        expect(find.text('0,39 € / pers.'), findsOneWidget);
+        expect(find.text('0,53 € / pers.'), findsOneWidget);
 
         await tester.ensureVisible(find.text('Ida y vuelta'));
         await tester.tap(find.text('Ida y vuelta'));
         await tester.pumpAndSettle();
 
         expect(find.text('Reparto equitativo (3 personas)'), findsOneWidget);
-        expect(find.text('0,78 € / pers.'), findsOneWidget);
+        expect(find.text('1,05 € / pers.'), findsOneWidget);
 
         final saveBtn = find.text('Guardar viaje');
         await tester.ensureVisible(saveBtn);
@@ -1303,14 +1305,14 @@ void main() {
         expect(tripRepo.upsertedStandardTrips, hasLength(1));
         final saved = tripRepo.upsertedStandardTrips.single;
         expect(saved.mode, TripMode.roundTrip);
-        expect(saved.totalCost, 2.34);
+        expect(saved.totalCost, 3.1591);
         expect(saved.participants, hasLength(3));
         expect(
           saved.participants.every((p) => p.leg == TripLeg.both),
           isTrue,
         );
         expect(
-          saved.participants.every((p) => p.shareAmount == 0.78),
+          saved.participants.every((p) => p.shareAmount == 1.053),
           isTrue,
         );
       },
@@ -1394,7 +1396,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('1,520 €/L · Plenoil Torrejón'), findsOneWidget);
-        expect(find.textContaining('2,37 €'), findsWidgets);
+        expect(find.textContaining('3,20 €'), findsWidgets);
         expect(find.textContaining('Manual (este viaje)'), findsNothing);
         expect(
           find.descendant(
@@ -1453,7 +1455,7 @@ void main() {
         final saved = tripRepo.upsertedStandardTrips.single;
         expect(saved.fuelPricePerL, 1.520);
         expect(saved.fuelSourceLabel, 'Plenoil Torrejón');
-        expect(saved.totalCost, 2.3712);
+        expect(saved.totalCost, 3.2013);
         expect(
           find.text('Precio guardado: 1,520 €/L · Plenoil Torrejón'),
           findsOneWidget,
@@ -1547,7 +1549,7 @@ void main() {
         );
         expect(find.text('Pablo Archivado'), findsNothing);
         expect(find.text('Reparto equitativo (2 personas)'), findsOneWidget);
-        expect(find.text('1,17 € / pers.'), findsOneWidget);
+        expect(find.text('1,58 € / pers.'), findsOneWidget);
 
         final updateBtn = find.text('Actualizar viaje');
         await tester.ensureVisible(updateBtn);
@@ -2109,6 +2111,124 @@ void main() {
 
         expect(tripRepo.createdSpecialTrips, hasLength(1));
         expect(tripRepo.createdSpecialTrips.single.driverMemberId, anaId);
+      },
+    );
+
+    testWidgets(
+      'displays expandable realistic consumption breakdown ("Ver desglose") matching exact default formula and hides disabled factors',
+      (tester) async {
+        final fixedPriceFuelService = _FakeFuelPriceService(
+          result: FuelFetchResult(
+            stations: const [
+              FuelStation(
+                stationId: '1001',
+                name: 'Plenoil Torrejón',
+                address: 'Av. Constitución 12',
+                municipality: 'TORREJÓN DE ARDOZ',
+                price: 1.395,
+                schedule: '24H',
+              ),
+            ],
+            municipalityAverages: const {'TORREJÓN DE ARDOZ': 1.395},
+            isFromCache: false,
+            fetchedAt: DateTime.utc(2026, 12, 11, 10, 0),
+          ),
+        );
+
+        final groupRepo =
+            _FakeGroupRepository(group: sampleGroup, members: sampleMembers);
+        final tripRepo = _FakeTripRepository();
+        addTearDown(() {
+          groupRepo.dispose();
+          tripRepo.dispose();
+        });
+
+        await tester.pumpWidget(
+          await buildTodayTestApp(
+            groupRepo: groupRepo,
+            tripRepo: tripRepo,
+            settlementRepo: _FakeSettlementRepository(),
+            fuelService: fixedPriceFuelService,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 24 km, 6.5 L/100km, 1.395 €/L, defaults -> 2.9380 € -> "2,94 €"
+        expect(find.text('2,94 €'), findsOneWidget);
+        final toggle = find.byKey(const ValueKey('consumption_breakdown_toggle'));
+        expect(toggle, findsOneWidget);
+        expect(find.text('Ver desglose'), findsOneWidget);
+        expect(find.textContaining('Consumo efectivo'), findsNothing);
+        expect(find.text('Aire acondicionado'), findsNothing);
+
+        await tester.ensureVisible(toggle);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Consumo efectivo 8,8 L/100 km'), findsOneWidget);
+        expect(find.text('Base'), findsOneWidget);
+        expect(find.text('1,56 L'), findsOneWidget);
+        expect(
+          find.text('Peso (4 personas + mochilas ≈ 324 kg)'),
+          findsOneWidget,
+        );
+        expect(find.text('+5,0 %'), findsOneWidget);
+        expect(find.text('Aire acondicionado'), findsOneWidget);
+        expect(find.text('+10 %'), findsOneWidget);
+        expect(find.text('Luces de cruce'), findsOneWidget);
+        expect(find.text('+1 %'), findsOneWidget);
+        expect(find.text('Ventanillas bajadas'), findsOneWidget);
+        expect(find.text('+3 %'), findsOneWidget);
+        expect(find.text('Tráfico (7,5 min/trayecto)'), findsOneWidget);
+        expect(find.text('+0,25 L'), findsOneWidget);
+        expect(find.text('Total'), findsOneWidget);
+        expect(find.text('2,11 L'), findsOneWidget);
+
+        // Save and verify exact 2.9380 € persisted.
+        final saveBtn = find.text('Guardar viaje');
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.upsertedStandardTrips, hasLength(1));
+        expect(tripRepo.upsertedStandardTrips.single.totalCost, equals(2.9380));
+
+        // Disable A/C and traffic on group profile -> lines disappear from breakdown.
+        await groupRepo.updateGroupConfig(
+          sampleGroup.copyWith(
+            consumptionProfile: ConsumptionProfile.defaults.copyWith(
+              airConditioningEnabled: false,
+              trafficEnabled: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Aire acondicionado'), findsNothing);
+        expect(find.textContaining('Tráfico'), findsNothing);
+        expect(find.text('Luces de cruce'), findsOneWidget);
+        expect(find.text('Ventanillas bajadas'), findsOneWidget);
+
+        // SpecialTripSheet byDistance uses realistic profile (no traffic add-on).
+        await groupRepo.updateGroupConfig(sampleGroup);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('+ Especial'));
+        await tester.tap(find.text('+ Especial'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Distancia (km)'),
+          '10',
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Guardar viaje especial'));
+        await tester.tap(find.text('Guardar viaje especial'));
+        await tester.pumpAndSettle();
+
+        expect(tripRepo.createdSpecialTrips, hasLength(1));
+        // 10/100 * 6.5 * 1.1898 * 1.395 = 1.07885115 -> 1.0789
+        expect(tripRepo.createdSpecialTrips.single.totalCost, equals(1.0789));
       },
     );
   });

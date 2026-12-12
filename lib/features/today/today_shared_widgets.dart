@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/theme_models.dart';
 import '../../core/utils/currency_format.dart';
 import '../../core/widgets/member_appearance_picker.dart';
+import '../../domain/models/consumption_profile.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/trip_models.dart';
 import '../../domain/services/trip_cost_calculator.dart';
@@ -428,7 +431,7 @@ class TripDriverSelector extends StatelessWidget {
 }
 
 /// Shared live cost and per-person split preview box for standard and special trips.
-class TripCostPreviewBanner extends StatelessWidget {
+class TripCostPreviewBanner extends StatefulWidget {
   const TripCostPreviewBanner({
     super.key,
     required this.calculation,
@@ -436,6 +439,9 @@ class TripCostPreviewBanner extends StatelessWidget {
     required this.driverId,
     this.subtitle,
     this.customDriverName,
+    this.consumptionProfile,
+    this.effectivePeopleCount,
+    this.showBreakdown = false,
   });
 
   final TripCalculationResult calculation;
@@ -443,12 +449,27 @@ class TripCostPreviewBanner extends StatelessWidget {
   final String driverId;
   final String? subtitle;
   final String? customDriverName;
+  final ConsumptionProfile? consumptionProfile;
+  final int? effectivePeopleCount;
+  final bool showBreakdown;
+
+  @override
+  State<TripCostPreviewBanner> createState() => _TripCostPreviewBannerState();
+}
+
+class _TripCostPreviewBannerState extends State<TripCostPreviewBanner> {
+  bool _breakdownExpanded = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final ext = GasGroupThemeExtension.of(context);
+    final calculation = widget.calculation;
+    final membersById = widget.membersById;
+    final driverId = widget.driverId;
+    final subtitle = widget.subtitle;
+    final customDriverName = widget.customDriverName;
 
     if (!calculation.isValid) {
       return Container(
@@ -519,7 +540,7 @@ class TripCostPreviewBanner extends StatelessWidget {
                           ),
                         ),
                         if (customDriverName != null &&
-                            customDriverName!.trim().isNotEmpty &&
+                            customDriverName.trim().isNotEmpty &&
                             participantLegs.isNotEmpty)
                           Container(
                             key: const ValueKey('preview_custom_driver_badge'),
@@ -541,7 +562,7 @@ class TripCostPreviewBanner extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  'Conduce ${customDriverName!.trim()}',
+                                  'Conduce ${customDriverName.trim()}',
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     color: colorScheme.onTertiaryContainer,
                                     fontWeight: FontWeight.w700,
@@ -552,10 +573,10 @@ class TripCostPreviewBanner extends StatelessWidget {
                           ),
                       ],
                     ),
-                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    if (subtitle != null && subtitle.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
-                        subtitle!,
+                        subtitle,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                         ),
@@ -687,6 +708,179 @@ class TripCostPreviewBanner extends StatelessWidget {
                 ),
               ],
             ),
+          if (widget.showBreakdown &&
+              calculation.breakdown != null &&
+              widget.consumptionProfile != null) ...[
+            const SizedBox(height: 10),
+            Divider(height: 1, color: ext.subtleBorderColor),
+            const SizedBox(height: 6),
+            InkWell(
+              key: const ValueKey('consumption_breakdown_toggle'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: () =>
+                  setState(() => _breakdownExpanded = !_breakdownExpanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.local_gas_station_outlined,
+                      size: 16,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Ver desglose',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Icon(
+                      _breakdownExpanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 18,
+                      color: colorScheme.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: _breakdownExpanded
+                  ? _ConsumptionBreakdownPanel(
+                      breakdown: calculation.breakdown!,
+                      profile: widget.consumptionProfile!,
+                      effectivePeopleCount: widget.effectivePeopleCount,
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ConsumptionBreakdownPanel extends StatelessWidget {
+  const _ConsumptionBreakdownPanel({
+    required this.breakdown,
+    required this.profile,
+    required this.effectivePeopleCount,
+  });
+
+  final ConsumptionBreakdown breakdown;
+  final ConsumptionProfile profile;
+  final int? effectivePeopleCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final ext = GasGroupThemeExtension.of(context);
+
+    final people = profile.scaleWithRiders
+        ? math.max(1, effectivePeopleCount ?? 1)
+        : math.max(1, profile.basePeople);
+    final peopleLabel = people == 1 ? '1 persona' : '$people personas';
+    final kgLabel = CurrencyFormat.compactDecimal(breakdown.loadKg);
+    final loadLabel = profile.backpackKg > 0
+        ? 'Peso ($peopleLabel + mochilas ≈ $kgLabel kg)'
+        : 'Peso ($peopleLabel ≈ $kgLabel kg)';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, left: 2, right: 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Consumo efectivo ${CurrencyFormat.consumptionPer100Km(breakdown.effectiveLPer100Km)}',
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colorScheme.onSurface,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 6),
+          _BreakdownRow(
+            label: 'Base',
+            value: CurrencyFormat.liters(breakdown.baseLiters),
+          ),
+          if (profile.loadEnabled)
+            _BreakdownRow(
+              label: loadLabel,
+              value: CurrencyFormat.signedPercent(breakdown.loadPercent),
+            ),
+          if (profile.airConditioningEnabled)
+            _BreakdownRow(
+              label: 'Aire acondicionado',
+              value: CurrencyFormat.signedPercent(breakdown.acPercent),
+            ),
+          if (profile.headlightsEnabled)
+            _BreakdownRow(
+              label: 'Luces de cruce',
+              value: CurrencyFormat.signedPercent(breakdown.headlightsPercent),
+            ),
+          if (profile.windowsDownEnabled)
+            _BreakdownRow(
+              label: 'Ventanillas bajadas',
+              value: CurrencyFormat.signedPercent(breakdown.windowsPercent),
+            ),
+          if (profile.trafficEnabled)
+            _BreakdownRow(
+              label:
+                  'Tráfico (${CurrencyFormat.compactDecimal(profile.trafficMinutesPerLeg)} min/trayecto)',
+              value: CurrencyFormat.signedLiters(breakdown.trafficLiters),
+            ),
+          const SizedBox(height: 4),
+          Divider(height: 1, color: ext.subtleBorderColor),
+          const SizedBox(height: 4),
+          _BreakdownRow(
+            label: 'Total',
+            value: CurrencyFormat.liters(breakdown.totalLiters),
+            isEmphasis: true,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BreakdownRow extends StatelessWidget {
+  const _BreakdownRow({
+    required this.label,
+    required this.value,
+    this.isEmphasis = false,
+  });
+
+  final String label;
+  final String value;
+  final bool isEmphasis;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final style = theme.textTheme.bodySmall?.copyWith(
+      color: isEmphasis ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
+      fontWeight: isEmphasis ? FontWeight.w700 : FontWeight.w500,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: Text(label, style: style)),
+          const SizedBox(width: 8),
+          Text(value, style: style),
         ],
       ),
     );

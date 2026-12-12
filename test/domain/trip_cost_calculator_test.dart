@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
 import 'package:gasgroup/domain/services/trip_cost_calculator.dart';
@@ -313,6 +314,251 @@ void main() {
       );
       expect(asymmetricEmpty.isValid, isFalse);
       expect(asymmetricEmpty.validationError, isNotNull);
+    });
+  });
+
+  group('TripCostCalculator with ConsumptionProfile', () {
+    const driverId = 'driver-1';
+    const anaId = 'friend-ana';
+    const hugoId = 'friend-hugo';
+    const leoId = 'friend-leo';
+
+    test('computes exact default realistic round-trip formula (24 km, 6.5 L/100km, 1.395 €/L)', () {
+      final result = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId, anaId, hugoId, leoId],
+        returnMemberIds: [driverId, anaId, hugoId, leoId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults,
+        ridersCount: 4,
+      );
+
+      expect(result.isValid, isTrue);
+      expect(result.totalCost, equals(2.9380));
+      expect(result.breakdown, isNotNull);
+      final b = result.breakdown!;
+      expect(b.baseLiters, closeTo(1.56, 1e-6));
+      expect(b.loadKg, equals(324.0));
+      expect(b.loadPercent, closeTo(4.98, 1e-6));
+      expect(b.acPercent, equals(10.0));
+      expect(b.headlightsPercent, equals(1.0));
+      expect(b.windowsPercent, equals(3.0));
+      expect(b.extraPercentTotal, closeTo(18.98, 1e-6));
+      expect(b.trafficLiters, closeTo(0.25, 1e-6));
+      expect(b.totalLiters, closeTo(2.1061, 1e-4));
+      expect(b.effectiveLPer100Km, closeTo(2.106088 / 24.0 * 100.0, 1e-4));
+    });
+
+    test('disabling each factor individually removes only its contribution', () {
+      final noLoad = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults.copyWith(loadEnabled: false),
+      );
+      expect(noLoad.breakdown!.loadPercent, equals(0.0));
+      // liters = 1.56 * 1.14 + 0.25 = 2.0284 -> 2.0284 * 1.395 = 2.829618 -> 2.8296
+      expect(noLoad.totalCost, equals(2.8296));
+
+      final noAc = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults.copyWith(
+          airConditioningEnabled: false,
+        ),
+      );
+      expect(noAc.breakdown!.acPercent, equals(0.0));
+      // liters = 1.56 * 1.0898 + 0.25 = 1.950088 -> * 1.395 = 2.72037276 -> 2.7204
+      expect(noAc.totalCost, equals(2.7204));
+
+      final noHeadlights = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults.copyWith(headlightsEnabled: false),
+      );
+      expect(noHeadlights.breakdown!.headlightsPercent, equals(0.0));
+      // liters = 1.56 * 1.1798 + 0.25 = 2.090488 -> * 1.395 = 2.91623076 -> 2.9162
+      expect(noHeadlights.totalCost, equals(2.9162));
+
+      final noWindows = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults.copyWith(
+          windowsDownEnabled: false,
+        ),
+      );
+      expect(noWindows.breakdown!.windowsPercent, equals(0.0));
+      // liters = 1.56 * 1.1598 + 0.25 = 2.059288 -> * 1.395 = 2.87270676 -> 2.8727
+      expect(noWindows.totalCost, equals(2.8727));
+
+      final noTraffic = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults.copyWith(trafficEnabled: false),
+      );
+      expect(noTraffic.breakdown!.trafficLiters, equals(0.0));
+      // liters = 1.56 * 1.1898 = 1.856088 -> * 1.395 = 2.58924276 -> 2.5892
+      expect(noTraffic.totalCost, equals(2.5892));
+    });
+
+    test('scaleWithRiders uses distinct ridersCount with min 1', () {
+      final profile = ConsumptionProfile.defaults.copyWith(
+        scaleWithRiders: true,
+      );
+
+      final oneRider = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId],
+        returnMemberIds: [driverId],
+        driverId: driverId,
+        profile: profile,
+        ridersCount: 1,
+      );
+      // loadKg = 81, loadPercent = (81-75)/100*2 = 0.12, factor = 1.1412
+      // liters = 1.56*1.1412 + 0.25 = 2.030272 -> *1.395 = 2.83222944 -> 2.8322
+      expect(oneRider.breakdown!.loadKg, equals(81.0));
+      expect(oneRider.breakdown!.loadPercent, closeTo(0.12, 1e-6));
+      expect(oneRider.totalCost, equals(2.8322));
+
+      final threeRiders = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId, anaId, hugoId],
+        returnMemberIds: [driverId, anaId],
+        driverId: driverId,
+        profile: profile,
+        ridersCount: 3,
+      );
+      // loadKg = 243, loadPercent = (243-75)/100*2 = 3.36, factor = 1.1736
+      // liters = 1.56*1.1736 + 0.25 = 2.080816 -> *1.395 = 2.90273832 -> 2.9027
+      expect(threeRiders.breakdown!.loadKg, equals(243.0));
+      expect(threeRiders.breakdown!.loadPercent, closeTo(3.36, 1e-6));
+      expect(threeRiders.totalCost, equals(2.9027));
+    });
+
+    test('applies 1 traffic leg for outbound/returnOnly and 0 traffic legs for custom mode', () {
+      final outbound = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.outbound,
+        outboundMemberIds: [driverId, anaId],
+        returnMemberIds: const [],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults,
+      );
+      expect(outbound.effectiveDistanceKm, equals(12.0));
+      expect(outbound.breakdown!.trafficLiters, closeTo(0.125, 1e-6));
+      // liters = 0.78*1.1898 + 0.125 = 1.053044 -> *1.395 = 1.46899638 -> 1.4690
+      expect(outbound.totalCost, equals(1.4690));
+
+      final customByKm = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.custom,
+        customDistanceKm: 10.0,
+        outboundMemberIds: [driverId, anaId],
+        returnMemberIds: const [],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults,
+      );
+      expect(customByKm.effectiveDistanceKm, equals(10.0));
+      expect(customByKm.breakdown!.trafficLiters, equals(0.0));
+      // liters = 0.65*1.1898 = 0.77337 -> *1.395 = 1.07885115 -> 1.0789
+      expect(customByKm.totalCost, equals(1.0789));
+
+      final customFixed = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.custom,
+        customDistanceKm: 10.0,
+        customTotalCost: 6.0,
+        outboundMemberIds: [driverId, anaId],
+        returnMemberIds: const [],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults,
+      );
+      expect(customFixed.totalCost, equals(6.0));
+      expect(customFixed.breakdown, isNull);
+    });
+
+    test('asymmetric round-trip still halves totalCost between outbound and return legs', () {
+      final result = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId, anaId, hugoId, leoId],
+        returnMemberIds: [driverId, anaId, hugoId],
+        driverId: driverId,
+        profile: ConsumptionProfile.defaults,
+      );
+
+      expect(result.totalCost, equals(2.9380));
+      // halfCost = 1.4690; outboundRaw = 0.36725; returnRaw = 0.489666...
+      expect(result.sharesByMemberId[driverId], equals(0.8569));
+      expect(result.sharesByMemberId[anaId], equals(0.8569));
+      expect(result.sharesByMemberId[hugoId], equals(0.8569));
+      expect(result.sharesByMemberId[leoId], equals(0.3673));
+    });
+
+    test('null profile produces identical legacy output and null breakdown', () {
+      final legacy = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId, anaId, hugoId, leoId],
+        returnMemberIds: [driverId, anaId, hugoId],
+        driverId: driverId,
+      );
+      final explicitNull = TripCostCalculator.calculate(
+        baseDistanceKm: 24.0,
+        consumptionLPer100Km: 6.5,
+        fuelPricePerL: 1.395,
+        mode: TripMode.roundTrip,
+        outboundMemberIds: [driverId, anaId, hugoId, leoId],
+        returnMemberIds: [driverId, anaId, hugoId],
+        driverId: driverId,
+        profile: null,
+      );
+
+      expect(explicitNull, equals(legacy));
+      expect(explicitNull.breakdown, isNull);
     });
   });
 

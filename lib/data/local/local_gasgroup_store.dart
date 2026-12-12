@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/utils/currency_format.dart';
+import '../../domain/models/consumption_profile.dart';
 import '../../domain/models/fuel_models.dart';
 import '../../domain/models/group_models.dart';
 import '../../domain/models/settlement_models.dart';
@@ -339,6 +340,7 @@ class LocalGroupRepository implements GroupRepository {
         initialFriends,
     String? driverPinHash,
     String? groupId,
+    ConsumptionProfile? consumptionProfile,
   }) async {
     final normalizedGroupId =
         _normalizeNullableId(groupId) ?? _store._generateUuidV4();
@@ -352,6 +354,7 @@ class LocalGroupRepository implements GroupRepository {
       consumptionLPer100Km: consumptionLPer100Km,
       fuelType: fuelType,
       driverPinHash: normalizedPinHash,
+      consumptionProfile: consumptionProfile,
     );
 
     final existingIdx =

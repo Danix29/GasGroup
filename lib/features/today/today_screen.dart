@@ -422,6 +422,17 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
     final effectiveReturnIds = (_mode == TripMode.roundTrip && !_splitByLeg)
         ? orderedOutboundIds
         : orderedReturnIds;
+    final activeLegRiderIds = switch (_mode) {
+      TripMode.roundTrip => <String>{
+          ...orderedOutboundIds,
+          ...effectiveReturnIds,
+        },
+      TripMode.outbound => orderedOutboundIds.toSet(),
+      TripMode.returnOnly => effectiveReturnIds.toSet(),
+      TripMode.custom => orderedOutboundIds.toSet(),
+    };
+    final ridersCount = activeLegRiderIds.length;
+    final consumptionProfile = group.effectiveConsumptionProfile;
 
     final calculation = TripCostCalculator.calculate(
       baseDistanceKm: group.baseDistanceKm,
@@ -432,6 +443,8 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
       returnMemberIds: effectiveReturnIds,
       driverId: effectiveTripDriverId,
       allowEmptyDay: true,
+      profile: consumptionProfile,
+      ridersCount: ridersCount,
     );
 
     final isNoTripSelected = calculation.isValid &&
@@ -769,6 +782,9 @@ class _TodayScreenState extends ConsumerState<TodayScreen> {
                         driverId: effectiveTripDriverId,
                         customDriverName:
                             isNoTripSelected ? null : customDriverName,
+                        consumptionProfile: consumptionProfile,
+                        effectivePeopleCount: ridersCount,
+                        showBreakdown: true,
                         subtitle: useFrozenTripPrice
                             ? 'Precio guardado: ${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel'
                             : '${CurrencyFormat.pricePerLiter(effectiveFuelPrice)} · $effectiveFuelSourceLabel',

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gasgroup/data/local/local_gasgroup_store.dart';
 import 'package:gasgroup/data/repositories/trip_repository.dart';
+import 'package:gasgroup/domain/models/consumption_profile.dart';
 import 'package:gasgroup/domain/models/fuel_models.dart';
 import 'package:gasgroup/domain/models/group_models.dart';
 import 'package:gasgroup/domain/models/trip_models.dart';
@@ -887,6 +888,41 @@ void main() {
       expect(trips, hasLength(1));
       expect(trips.single.id, 't-legacy');
       expect(trips.single.driverMemberId, isNull);
+    });
+
+    test('persists consumption_profile across restarts and hydrates legacy groups missing it', () async {
+      final legacyGroupsJson =
+          '{"version":1,"groups":[{"id":"g-legacy","invite_code":"GAS-111","name":"Legacy Group","base_distance_km":24.0,"consumption_l_per_100km":6.5,"fuel_type":"gasolina95","station_id":null,"station_name":null,"manual_price_override":null,"driver_pin_hash":null}],"members":[],"trips":[],"monthly_settlements":[],"closed_months":[],"activity_logs":[],"fuel_price_history":[]}';
+      final prefs = await createPrefs({
+        LocalGasGroupStore.storageKey: legacyGroupsJson,
+      });
+      final store = LocalGasGroupStore(prefs);
+      addTearDown(store.dispose);
+
+      final legacyGroup = await store.groups.getGroupById('g-legacy');
+      expect(legacyGroup, isNotNull);
+      expect(legacyGroup!.consumptionProfile, isNull);
+      expect(
+        legacyGroup.effectiveConsumptionProfile,
+        equals(ConsumptionProfile.defaults),
+      );
+
+      final customProfile = ConsumptionProfile.defaults.copyWith(
+        airConditioningEnabled: false,
+        windowsDownEnabled: false,
+        trafficMinutesPerLeg: 8.5,
+        scaleWithRiders: true,
+      );
+      await store.groups.updateGroupConfig(
+        legacyGroup.copyWith(consumptionProfile: customProfile),
+      );
+
+      final restarted = LocalGasGroupStore(prefs);
+      addTearDown(restarted.dispose);
+
+      final restored = await restarted.groups.getGroupById('g-legacy');
+      expect(restored?.consumptionProfile, equals(customProfile));
+      expect(restored?.effectiveConsumptionProfile, equals(customProfile));
     });
   });
 }
