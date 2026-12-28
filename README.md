@@ -1,3 +1,5 @@
+<p align="center">🇪🇸 <b>Español</b> · <a href="README.en.md">🇬🇧 English</a></p>
+
 <div align="center">
 
 <img src="web/icons/Icon-192.png" alt="GasGroup Logo" width="110" />
@@ -20,6 +22,7 @@
   <img src="https://img.shields.io/badge/Dart-3.x-0175C2?style=flat-square&logo=dart&logoColor=white" alt="Dart" />
   <img src="https://img.shields.io/badge/Supabase-Realtime-3ECF8E?style=flat-square&logo=supabase&logoColor=white" alt="Supabase" />
   <img src="https://img.shields.io/badge/Cloudflare-Pages_%26_Workers-F38020?style=flat-square&logo=cloudflare&logoColor=white" alt="Cloudflare" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License MIT" /></a>
   <img src="https://img.shields.io/badge/Datos-MITECO_en_directo-E11D48?style=flat-square" alt="MITECO" />
   <img src="https://img.shields.io/badge/Coste_Infra-0€%2Fmes-22C55E?style=flat-square" alt="0 euros al mes" />
 </p>
